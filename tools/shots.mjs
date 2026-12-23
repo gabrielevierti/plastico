@@ -23,19 +23,17 @@ async function app(query, file, { w = 1440, h = 900, clip, run = [], type = 'web
   await page.close();
   console.log('  ' + file);
 }
-const bare = "for (const s of ['.viewTools', '#readout', '#status']) document.querySelector(s).style.display = 'none'";
+const bare = "for (const s of ['.viewTools', '#readout', '#status', '#tip']) document.querySelector(s).style.display = 'none'";
 
 for (const lang of ['it', 'en']) {
   const town = `size=380&center=120,40&vehicles&lang=${lang}`;
   await app(`${town}&step=2`, `step2-${lang}.webp`, { run: ['window.__plastico.preview.fit(-38, 34, 1.75)'] });
-  await app(`${town}&step=3`, `step3-${lang}.webp`, { run: ['window.__plastico.preview.fit(-40, 30, 1.5)'] });
-  await app(`${town}&step=4`, `step4-${lang}.webp`, { run: ["document.querySelector('[data-bg=sky]').click()", "document.getElementById('sunEl').value = 24; document.getElementById('sunEl').dispatchEvent(new Event('input'))", 'window.__plastico.preview.fit(-62, 16, 1.25)'] });
-  await app(`${town}&step=5`, `step5-${lang}.webp`, { run: ['window.__plastico.preview.fit(-20, 52, 1.9)'] });
+  await app(`${town}&step=3`, `step3-${lang}.webp`, { run: ['window.__plastico.preview.fit(-20, 52, 1.9)'] });
 }
 const stage = { w: 1600, h: 800, clip: { x: 0, y: 0, width: 1200, height: 800 } };
-await app('size=190&center=40,0&vehicles&step=3', 'scale-a.webp', { ...stage, run: [bare, 'window.__plastico.preview.fit(-52, 22, 1.2)'] });
-await app('size=900&center=20,40&step=3', 'scale-b.webp', { ...stage, run: [bare, 'window.__plastico.preview.fit(-34, 32, 1.45)'] });
-await app('size=12000&k=8&center=0,40&step=3', 'scale-c.webp', { ...stage, run: [bare,
+await app('size=190&center=40,0&vehicles&step=2', 'scale-a.webp', { ...stage, run: [bare, 'window.__plastico.preview.fit(-52, 22, 1.2)'] });
+await app('size=900&center=20,40&step=2', 'scale-b.webp', { ...stage, run: [bare, 'window.__plastico.preview.fit(-34, 32, 1.45)'] });
+await app('size=12000&k=8&center=0,40&step=2', 'scale-c.webp', { ...stage, run: [bare,
   "window.__plastico.state.params.layers.terrain.colors = ['#d8d2c2', '#b9a98a', '#8c7a5e']; window.__plastico.state.stale = true; window.__plastico.generate()",
   'window.__plastico.preview.fit(-30, 30, 1.5)'] });
 

@@ -27,7 +27,7 @@ export function overpassQuery(b, tier) {
       'way["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|living_street|service|pedestrian|footway|path|cycleway|track|steps|road|busway|motorway_link|trunk_link|primary_link|secondary_link|tertiary_link)$"];',
       'way["waterway"~"^(river|stream|canal|drain|ditch)$"];',
       'way["railway"~"^(tram|light_rail|rail|narrow_gauge|subway|platform)$"];',
-      'node["natural"="tree"];', 'way["natural"="tree_row"];',
+      'node["natural"="tree"];', 'way["natural"="tree_row"];', 'node["highway"="crossing"];', 'nwr["amenity"="fountain"];',
       'wr["amenity"="parking"];', 'wr["man_made"="pier"];');
   } else if (tier === 'region') {
     q.push('way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link)$"];',
@@ -35,39 +35,55 @@ export function overpassQuery(b, tier) {
   } else {
     q.push('way["highway"~"^(motorway|trunk|primary)$"];', 'way["waterway"~"^(river|canal)$"];', 'way["railway"="rail"]["usage"="main"];');
   }
+  if (tier !== 'city') q.push('wr["landuse"~"^(residential|commercial|industrial|retail)$"];');
   q.push('wr["natural"="water"];', 'wr["waterway"="riverbank"];', 'wr["landuse"~"^(reservoir|basin)$"];', 'way["natural"="coastline"];');
   if (tier !== 'wide') {
     q.push('wr["natural"~"^(wood|scrub|grassland|heath)$"];',
       'wr["landuse"~"^(forest|grass|meadow|recreation_ground|village_green|orchard|vineyard|cemetery|allotments)$"];',
       'wr["leisure"~"^(park|garden|pitch|golf_course)$"];');
   }
-  return `[out:json][timeout:120][maxsize:1073741824][bbox:${box}];\n(\n  ${q.join('\n  ')}\n);\nout geom;`;
+  return `[out:json][timeout:120][maxsize:1073741824][bbox:${box}];\n(\n  ${q.join('\n  ')}\n);\nout geom qt;`;
 }
 
-/** Returns the raw JSON text (parsed later, in the worker). */
-export async function fetchOsm(bbox, tier, onTry = () => {}) {
+/** Asks one server. Returns the raw JSON text (parsed later, in the worker). */
+async function askOverpass(url, body, signal) {
+  const host = new URL(url).host;
+  const res = await fetch(url, { method: 'POST', body, signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+  if (!res.ok) throw new Error(`${host}: HTTP ${res.status}`);
+  const text = await res.text();
+  const remark = text.slice(-600).match(/"remark"\s*:\s*"([^"]*)"/);
+  if (remark && /error/i.test(remark[1])) throw new Error(`${host}: ${remark[1].slice(0, 120)}`);
+  if (!/"elements"\s*:/.test(text.slice(0, 2000))) throw new Error(`${host}: unexpected answer`);
+  return text;
+}
+
+/**
+ * The map data, from the first server that answers. A second server is asked as
+ * well when the first one is slow or fails, so a busy server costs seconds, not minutes.
+ */
+export function fetchOsm(bbox, tier, onTry = () => {}, { hedgeMs = 7000, timeoutMs = 150000, servers = OVERPASS, ask = askOverpass } = {}) {
   const body = 'data=' + encodeURIComponent(overpassQuery(bbox, tier));
-  let lastError = null;
-  for (const url of OVERPASS) {
-    const host = new URL(url).host;
-    onTry(host);
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 150000);
-    try {
-      const res = await fetch(url, { method: 'POST', body, signal: ctl.signal, headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
-      if (!res.ok) throw new Error(`${host}: HTTP ${res.status}`);
-      const text = await res.text();
-      const remark = text.slice(-600).match(/"remark"\s*:\s*"([^"]*)"/);
-      if (remark && /error/i.test(remark[1])) throw new Error(`${host}: ${remark[1].slice(0, 120)}`);
-      if (!/"elements"\s*:/.test(text.slice(0, 2000))) throw new Error(`${host}: unexpected answer`);
-      return text;
-    } catch (err) {
-      lastError = err.name === 'AbortError' ? new Error(`${host}: timeout`) : err;
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-  throw lastError || new Error('Overpass unreachable');
+  return new Promise((resolve, reject) => {
+    const running = new Map();
+    let next = 0, settled = false, lastError = null, hedge = 0;
+    const finish = (fn, v) => { if (settled) return; settled = true; clearTimeout(hedge); for (const c of running.values()) c.abort(); fn(v); };
+    const start = () => {
+      if (settled || next >= servers.length) return;
+      const url = servers[next++], host = new URL(url).host, ctl = new AbortController();
+      running.set(url, ctl);
+      onTry([...running.keys()].map((u) => new URL(u).host).join(' + '));
+      const timer = setTimeout(() => ctl.abort(), timeoutMs);
+      clearTimeout(hedge);
+      hedge = setTimeout(start, hedgeMs);
+      ask(url, body, ctl.signal).then((text) => finish(resolve, text), (err) => {
+        lastError = err && err.name === 'AbortError' ? new Error(`${host}: timeout`) : err;
+        running.delete(url);
+        if (next < servers.length) start();
+        else if (!running.size) finish(reject, lastError || new Error('Overpass unreachable'));
+      }).finally(() => clearTimeout(timer));
+    };
+    start();
+  });
 }
 
 const mercX = (lon, z) => (lon + 180) / 360 * 256 * 2 ** z;

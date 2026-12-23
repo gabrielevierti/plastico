@@ -71,7 +71,7 @@ main h2 { font-size: clamp(30px, 4.2vw, 64px); font-weight: 850; font-stretch: 1
 
 .print { background: var(--mat-deep); color: #f3f5f2; max-width: none !important; }
 .print > * { max-width: 1328px; margin-left: auto; margin-right: auto; }
-.print dl { display: grid; grid-template-columns: repeat(4, 1fr); gap: clamp(18px, 3vw, 40px); margin-top: clamp(28px, 4vw, 56px); margin-bottom: clamp(32px, 5vw, 64px); }
+.print dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(18px, 3vw, 40px); margin-top: clamp(28px, 4vw, 56px); margin-bottom: clamp(32px, 5vw, 64px); }
 .print dl > div { border-top: 3px solid var(--rule); padding-top: 14px; }
 .print dt { font-size: 21px; font-weight: 750; font-stretch: var(--wide); margin-bottom: 8px; }
 .print dd { margin: 0; color: #c9dad2; }

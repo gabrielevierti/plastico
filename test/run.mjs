@@ -43,12 +43,13 @@ const circle = (scene, frac = 0.5) => {
 };
 const V = { layers: { vehicles: { on: true } } };
 const cases = [
-  { name: 'town, 1.5 km', scene: {}, params: {}, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true },
-  { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: V, expect: ['terrain', 'green', 'roads', 'paths', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'] },
-  { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: V, expect: ['roads', 'paths', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], twoRails: true },
+  { name: 'town, 1.5 km', scene: {}, params: {}, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true, wall: true },
+  { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: V, expect: ['terrain', 'green', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], rim: true },
+  { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: V, expect: ['roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], twoRails: true },
   { name: 'round frame, flat base, no sea', scene: { sizeM: 900, center: [-100, 0] }, params: { layers: { terrain: { on: false }, sea: { on: false } } }, shape: circle, expect: ['terrain', 'roads', 'buildings'], round: true },
   { name: 'hillside with three terrain colours', scene: { sizeM: 900, center: [380, 420] }, params: { layers: { terrain: { colors: ['#d8d2c2', '#b9a98a', '#8c7a5e'] } } }, expect: ['terrain', 'green', 'trees'], bands: 3 },
-  { name: 'stretched town, 12 km', scene: { sizeM: 12000, n: 241, k: 8, center: [0, 40] }, params: { widthMm: 200 }, expect: ['terrain', 'roads', 'sea'] },
+  { name: 'stretched town, 12 km, no buildings', scene: { sizeM: 12000, n: 241, k: 8, center: [0, 40] }, params: { widthMm: 200, layers: { buildings: { on: false } } }, expect: ['terrain', 'roads', 'sea', 'urban'] },
+  { name: 'one filament', scene: { sizeM: 600, center: [120, 40] }, params: { layers: Object.fromEntries(['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees'].map((id) => [id, { colors: ['#e8e4da'] }])) }, expect: ['terrain', 'roads', 'buildings'], mono: true },
 ];
 
 for (const cfg of cases) {
@@ -101,6 +102,18 @@ for (const cfg of cases) {
     for (let p = 0; p < t.positions.length; p += 3) far = Math.max(far, Math.hypot(t.positions[p], t.positions[p + 1]));
     ok(Math.abs(far - i.widthMm / 2) < 0.1, `the base is round (radius ${far.toFixed(2)} mm)`);
   }
+  if (cfg.rim) {
+    let far = 0;
+    for (const l of res.layers) if (l.id !== 'terrain') for (let p = 0; p < l.positions.length; p += 3) far = Math.max(far, Math.abs(l.positions[p]), Math.abs(l.positions[p + 1]));
+    ok(far <= i.widthMm / 2 - 0.99, `only terrain reaches the edge: the sides are one plain wall (others stop at ${far.toFixed(2)} mm of ${i.widthMm / 2})`);
+  }
+  if (cfg.wall) {
+    const n = i.names.find((x) => x.name === 'Mura del castello');
+    const hit = n && keys.filter((k) => k.startsWith('buildings#')).some((k) => res.solids[k].intersect(M.Manifold.cube([1, 0.5, 400], true).translate(n.ring[0][0] + 3, (n.ring[0][1] + n.ring[2][1]) / 2, 0)).volume() > 0.05);
+    ok(!!hit, 'a wall thinner than 1 mm is thickened and kept, not dropped');
+    ok(i.names.some((x) => x.name === 'Chiesa di San Demo'), 'named buildings are listed for the hover labels');
+  }
+  if (cfg.mono) ok(filamentPlan(res.layers).slots.length === 1, 'with one colour everywhere the model needs a single filament');
   if (cfg.bands) ok(res.layers.filter((l) => l.id === 'terrain').length === cfg.bands, `terrain is split into ${cfg.bands} elevation colours`);
   if (cfg.twoRails) ok(i.lod.twoRails && res.solids['rails#0'].decompose().length >= 4, 'each rail is drawn on its own');
   if (cfg.lake) {
@@ -111,9 +124,9 @@ for (const cfg of cases) {
     for (let t = 0; t < li.length; t += 3) {
       const [a, b, c] = [li[t] * 3, li[t + 1] * 3, li[t + 2] * 3];
       const nz = (lp[b] - lp[a]) * (lp[c + 1] - lp[a + 1]) - (lp[b + 1] - lp[a + 1]) * (lp[c] - lp[a]);
-      if (nz > 1e-6) { upArea += nz / 2; if ([a, b, c].some((v) => Math.abs(lp[v + 2] - zmax) > 1e-4)) flat = false; }
+      if (nz > 1e-6) { upArea += nz / 2; if (Math.abs(lp[a + 2] - lp[b + 2]) > 1e-4 || Math.abs(lp[a + 2] - lp[c + 2]) > 1e-4) flat = false; }
     }
-    ok(flat && upArea > 50, `the lake surface is one flat plane (${upArea.toFixed(0)} mm2)`);
+    ok(flat && upArea > 50, `lake and fountain surfaces are perfectly level (${upArea.toFixed(0)} mm2)`);
     ok(i.buildings > 200 && i.roofs > 100, 'buildings and shaped roofs were built');
     ok(res.layers.filter((l) => l.id === 'buildings').length >= 2 && res.layers.filter((l) => l.id === 'roofs').length >= 2, 'walls and roofs come in several colours');
   }

@@ -7,10 +7,11 @@ import { hash } from './core/osm.js';
 /**
  * @param sizeM side of the square window, in metres
  * @param center window centre in town coordinates (metres)
+ * @param tilt   grade of a mountainside under the whole town (0 = the gentle default)
  * @param n elevation samples per side
  * @param k stretches the whole town (used to test small scales)
  */
-export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1 } = {}) {
+export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1, tilt = 0 } = {}) {
   const lat0 = 44.1, lon0 = 9.7;
   const ky = 6371008.8 * Math.PI / 180, kx = ky * Math.cos(lat0 * Math.PI / 180);
   const ll = (x, y) => ({ lon: lon0 + x * k / kx, lat: lat0 + y * k / ky });
@@ -27,7 +28,9 @@ export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1 } = {
     const hill = 62 * Math.exp(-((x - 520) ** 2 + (y - 600) ** 2) / (2 * 210 ** 2));
     const valley = -2.2 * Math.exp(-((x - riverX(y)) ** 2) / (2 * 22 ** 2));
     const dip = -3 * Math.exp(-(((x - LAKE.x) / 90) ** 2 + ((y - LAKE.y) / 65) ** 2));
-    return Math.max(0.4, 1.2 + d * 0.012 + hill + valley + dip);
+    // tilt: the whole town on a mountainside, with terraces of rougher ground, to test steep places
+    const slope = tilt ? tilt * (d + 0.6 * (x + 700)) + tilt * 22 * Math.sin(x / 47) * Math.cos(y / 61) : 0;
+    return Math.max(0.4, 1.2 + d * 0.012 + hill + valley + dip + slope);
   };
   const data = new Float32Array(n * n);
   for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -89,8 +92,12 @@ export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1 } = {
     if (cur.length > 1) way(cur, tags);
   };
   XS.forEach((x, i) => runs(YS.map((y) => [x, y]), i === ST ? { highway: 'secondary', lanes: '2' } : { highway: 'residential', oneway: i % 3 === 0 ? 'yes' : undefined }));
-  YS.forEach((y, j) => runs([[-820, y], ...XS.map((x) => [x, y]), [820, y]].filter((p) => j === AV || Math.abs(p[0]) < 700),
-    j === AV ? { highway: 'primary', lanes: '4' } : { highway: 'residential' }));
+  YS.forEach((y, j) => {
+    // an extra vertex a little after every junction: that is where people cross
+    const pts = [[-820, y], ...XS.flatMap((x) => [[x, y], [x + 15, y]]), [820, y]].filter((p) => j === AV || Math.abs(p[0]) < 700);
+    runs(pts, j === AV ? { highway: 'primary', lanes: '4' } : { highway: 'residential' });
+    XS.forEach((x, i) => { if ((i + j) % 2 === 0 && okRoad(x + 15, y) && okRoad(x + 40, y)) node(x + 15, y, { highway: 'crossing' }); });
+  });
   // tram on the avenue, one track each way
   for (const off of [-1.7, 1.7]) way([[-820, YS[AV] + off], [820, YS[AV] + off]], { railway: 'tram' });
   // railway and station along the northern edge
@@ -156,7 +163,8 @@ export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1 } = {
     if (i === 6 && j === 4) {
       // piazza with a church
       closed(rectAt(x0, y0, x1, y1), { highway: 'pedestrian', area: 'yes' });
-      closed(rectAt(mx - 9, my - 16, mx + 9, my + 12), { building: 'church', height: '17', 'roof:shape': 'gabled', 'building:material': 'stone' });
+      closed(rectAt(mx - 9, my - 16, mx + 9, my + 12), { building: 'church', name: 'Chiesa di San Demo', height: '17', 'roof:shape': 'gabled', 'building:material': 'stone' });
+      node(mx - 28, my - 14, { amenity: 'fountain' });
       closed(rectAt(mx - 9, my + 12, mx + 9, my + 26), { building: 'church', height: '24', 'roof:shape': 'dome', 'roof:height': '8', 'roof:material': 'copper' });
       closed(rectAt(mx + 11, my - 16, mx + 17, my - 10), { building: 'yes', height: '34', 'roof:shape': 'pyramidal', 'roof:height': '5', 'building:material': 'brick' });
       for (const [tx, ty] of [[x0 + 6, y0 + 6], [x1 - 6, y0 + 6], [x0 + 6, y1 - 6], [x1 - 6, y1 - 6]]) node(tx, ty, { natural: 'tree' });
@@ -196,6 +204,11 @@ export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1 } = {
   way([[px0, py0], [(px0 + px1) / 2, (py0 + py1) / 2], [px1, py1]], { highway: 'footway' });
   way([[px0, py1], [(px0 + px1) / 2, (py0 + py1) / 2], [px1, py0]], { highway: 'footway' });
   closed(rectAt(px0 + 20, py0 + 14, px0 + 64, py0 + 40), { leisure: 'pitch' });
+  // an old wall, far too thin to print at town scale unless it is thickened
+  closed(rectAt(px0 + 70, py1 - 24, px1 - 14, py1 - 21), { building: 'yes', historic: 'castle', name: 'Mura del castello', height: '9' });
+  closed(ring(px1 - 40, py0 + 30, 9, 6, 14).slice(0, -1).map((p) => [(p.lon - lon0) * kx / k, (p.lat - lat0) * ky / k]), { amenity: 'fountain', name: 'Fontana del parco' });
+  // the town as the map sees it from far away
+  closed(rectAt(-640, -345, 640, 385), { landuse: 'residential' });
   for (let t = 0; t < 46; t++) {
     const x = px0 + 6 + hash(t * 3 + 1) * (px1 - px0 - 12), y = py0 + 6 + hash(t * 3 + 2) * (py1 - py0 - 12);
     node(x, y, { natural: 'tree', leaf_type: hash(t) < 0.2 ? 'needleleaved' : 'broadleaved' });

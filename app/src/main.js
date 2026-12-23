@@ -1,56 +1,69 @@
 import { setLang, getLang, t } from './i18n.js';
-import { makeProjection } from './core/geo.js';
+import { makeProjection, pointInRing } from './core/geo.js';
 import { DEFAULTS, LAYER_ORDER, MAX_COLORS, detailFor } from './core/build.js';
 import { write3mf, writeStlZip, filamentPlan, PRINTERS } from './core/export.js';
 import { fetchOsm, fetchDem, searchPlace, tierFor, LIMITS } from './data.js';
+import { outlineFromFile, simplifyRing, simplifyPath } from './stencil.js';
 import { Preview } from './preview.js';
 
 const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const svgEl = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(attrs)) e.setAttribute(k, attrs[k]); return e; };
 const QUERY = new URLSearchParams(location.search);
 const DEMO = QUERY.has('demo');
 const BED = 256;
-const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'vehicles'];
-const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles']);
-const NEEDS = { paths: ['kerbs', 0.2], trees: ['trees', 0.2], vehicles: ['vehicles', 0.45] };
+const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'vehicles'];
+const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'markings']);
+const NEEDS = { trees: ['trees', 0.2], markings: ['markings', 0.35], vehicles: ['vehicles', 0.45] };
 const REASSIGN = new Set(['buildings', 'roofs', 'vehicles']);   // a colour change moves features between parts
+const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles']);
 const SPARE = {
   terrain: ['#b9a98a', '#8c7a5e', '#6e6253'], buildings: ['#c9705a', '#f0efe9', '#b9b6ae', '#d9ab72'], roofs: ['#6f7378', '#7fa596', '#b5553a'],
-  green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'],
+  green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'], rails: ['#8a7b68'],
 };
 // Ready-made palettes sized for the filaments you actually have.
-const GROUND = '#d8d2c2', DARK = '#4a4c50', BLUE = '#5b96bd', LEAF = '#8fb37c', WHITE = '#f0efe9';
+const GROUND = '#d8d2c2', DARK = '#4a4c50', BLUE = '#5b96bd', LEAF = '#8fb37c', WHITE = '#f0efe9', SAND = '#e6d9b8', MONO = '#e9e5dc';
+const RAISE = Object.fromEntries(Object.entries(DEFAULTS.layers).filter(([, L]) => L.raise !== undefined).map(([id, L]) => [id, L.raise]));
+// with one colour, height is the only thing that tells the layers apart
+const RAISE_MONO = { ...RAISE, urban: 0.4, green: 0.6, rivers: -0.7, roads: -0.4, paths: 0.2 };
 const PRESETS = {
-  four: (wet) => ({ terrain: [GROUND], paths: [GROUND], roads: [DARK], rails: [DARK], buildings: [WHITE], roofs: [WHITE],
+  one: () => Object.fromEntries(LAYER_ORDER.map((id) => [id, id === 'vehicles' || id === 'markings' ? null : [MONO]])),
+  four: (wet) => ({ terrain: [GROUND], urban: [WHITE], paths: [GROUND], roads: [DARK], markings: [WHITE], rails: [WHITE], buildings: [WHITE], roofs: [WHITE],
     green: [wet ? GROUND : LEAF], trees: [wet ? GROUND : LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: null }),
-  eight: () => ({ terrain: [GROUND], paths: ['#bdb9ae'], roads: [DARK], rails: [DARK], buildings: ['#e6d9b8'], roofs: ['#b5553a'],
+  eight: () => ({ terrain: [GROUND], urban: [SAND], paths: ['#bdb9ae'], roads: [DARK], markings: [SAND], rails: ['#bdb9ae'], buildings: [SAND], roofs: ['#b5553a'],
     green: ['#9dbf86', '#5f8f5a'], trees: ['#5f8f5a'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: null }),
   full: () => Object.fromEntries(Object.entries(DEFAULTS.layers).map(([id, L]) => [id, id === 'vehicles' ? null : L.colors.slice()])),
 };
 function applyPreset(name) {
   const wet = !!state.model && state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
   const set = PRESETS[name](wet);
+  state.mono = name === 'one';
   for (const [id, colors] of Object.entries(set)) {
     const L = state.params.layers[id];
     if (colors) { L.colors = colors.slice(); if (id !== 'vehicles') L.on = true; } else L.on = false;
+    if (L.raise !== undefined) L.raise = (state.mono ? RAISE_MONO : RAISE)[id];
   }
+  state.preset = name; state.presetWet = wet;
   renderLayers(); markStale();
 }
 const EXAMPLES = [
-  { name: 'Milano, Porta Venezia', center: [9.2050, 45.4745], zoom: 15.3 },
+  { name: 'Milano, Castello Sforzesco', center: [9.1794, 45.4705], zoom: 15.4 },
   { name: 'Vernazza', center: [9.6836, 44.1352], zoom: 15.6 },
+  { name: 'Como', center: [9.0832, 45.8105], zoom: 13.6 },
   { name: 'Bellagio', center: [9.2579, 45.9840], zoom: 13.4 },
   { name: 'Cervino', center: [7.6586, 45.9763], zoom: 11.4 },
   { name: 'Isola d\'Elba', center: [10.27, 42.78], zoom: 10.2 },
 ];
+const STAGES = ['net', 'parse', 'terrain', 'footprints', 'green', 'rivers', 'roads', 'water', 'buildings', 'trees', 'vehicles', 'assemble', 'meshes'];
 
 const state = {
   step: 1,
   params: JSON.parse(JSON.stringify(DEFAULTS)),
-  shapeKind: 'rect', draw: [], drawClosed: false,
+  shapeKind: 'rect', draw: [], drawClosed: false, stencil: null,
   bbox: null, shape: null, tier: 'city', geo: null,
-  model: null, stale: true, busy: false, queued: false, failed: false,
-  scene: { bg: 'mat', az: 285, el: 38, shadows: true },
+  model: null, modelKey: '', stale: true, busy: false, queued: false, failed: false, progress: 0,
+  scene: { az: 285, el: 38, shadows: true, textures: true },
+  preset: 'full', mono: false,
   demoScene: null,
 };
 const cache = { osm: new Map(), dem: new Map() };
@@ -72,72 +85,66 @@ function initLang() {
 function applyLang(l) {
   setLang(l);
   for (const b of document.querySelectorAll('.lang button')) b.setAttribute('aria-pressed', String(b.dataset.lang === getLang()));
-  renderLayers(); updateArea(true); updateSize(); renderScene(); renderStats(); renderExport(); renderStatus();
+  renderNav(); renderLayers(); updateArea(true); updateSize(); renderLight(); renderStats(); renderExport(); renderStatus(); renderDrawTools(); renderStencil();
 }
 
 // ---- steps -------------------------------------------------------------------
+const areaReady = () => !!state.bbox && state.tier !== 'tooBig' && state.tier !== 'tooSmall';
 function goto(step) {
-  if (step > 1 && (!state.bbox || state.tier === 'tooBig' || state.tier === 'tooSmall')) step = 1;
-  if (step > 1 && state.shapeKind === 'draw' && !state.drawClosed) step = 1;
-  state.step = Math.max(1, Math.min(5, step));
+  if (step > 1 && !areaReady()) step = 1;
+  state.step = Math.max(1, Math.min(3, step));
   for (const b of document.querySelectorAll('.steps button')) {
     if (Number(b.dataset.step) === state.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
   }
   for (const s of document.querySelectorAll('[data-panel]')) s.hidden = Number(s.dataset.panel) !== state.step;
   $('mapWrap').hidden = state.step !== 1;
   $('viewWrap').hidden = state.step === 1;
-  $('prev').disabled = state.step === 1;
-  $('next').hidden = state.step === 5;
+  renderNav();
   if (state.step === 1) { if (map) map.resize(); layoutFrame(); }
   else {
     ensurePreview(); updateSize(); renderLayers(); renderExport();
-    if (!state.model || state.stale) schedule(60);
+    if (!state.model || state.stale) schedule(40);
   }
   renderStatus();
 }
+function renderNav() {
+  $('prev').disabled = state.step === 1;
+  $('next').hidden = state.step === 3;
+  $('next').textContent = t(state.step === 1 ? 'next1' : 'next2');
+  $('next').disabled = state.step === 1 && !areaReady();
+}
 
-// ---- step 1: area ------------------------------------------------------------
+// ---- step 1: the map and the frame ------------------------------------------
+const STYLE = 'https://tiles.openfreemap.org/styles/bright', STYLE_FALLBACK = 'https://tiles.openfreemap.org/styles/liberty';
 async function initMap() {
   if (DEMO) {
     const { makeScene } = await import('./demo-scene.js');
     const size = Number(QUERY.get('size')) || 1500;
     const center = (QUERY.get('center') || '0,40').split(',').map(Number);
     const k = Number(QUERY.get('k')) || 1;
-    state.demoScene = makeScene({ sizeM: size, center, k, n: size < 600 ? 121 : k > 1 ? 241 : 161 });
+    state.demoScene = makeScene({ sizeM: size, center, k, tilt: Number(QUERY.get('tilt')) || 0, n: size < 600 ? 121 : k > 1 ? 241 : 161 });
+    if (QUERY.get('z')) $('zExag').value = QUERY.get('z');
     state.bbox = state.demoScene.bbox;
     $('map').append(el('p', { className: 'empty', textContent: t('demo') }));
-    $('frame').hidden = true; $('frameLabel').hidden = true;
+    $('frame').style.display = 'none'; $('frameLabel').hidden = true;
     updateArea();
     return;
   }
   try {
     const maplibregl = await import('../vendor/maplibre/maplibre-gl.mjs');
+    const blank = QUERY.get('map') === 'blank';
     map = new maplibregl.Map({
-      container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty',
+      container: 'map', style: blank ? { version: 8, sources: {}, layers: [{ id: 'bg', type: 'background', paint: { 'background-color': '#e8ecdf' } }] } : STYLE,
       center: EXAMPLES[0].center, zoom: EXAMPLES[0].zoom, dragRotate: false, pitchWithRotate: false, maxPitch: 0,
     });
+    let loaded = false, fellBack = blank;
+    map.on('error', () => { if (!loaded && !fellBack) { fellBack = true; map.setStyle(STYLE_FALLBACK); } });
     map.touchZoomRotate.disableRotation();
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
-    map.on('move', readFrame);
-    map.on('load', () => {
-      map.addSource('draw', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
-      map.addLayer({ id: 'draw-fill', type: 'fill', source: 'draw', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': '#e9c93b', 'fill-opacity': 0.22 } });
-      map.addLayer({ id: 'draw-case', type: 'line', source: 'draw', paint: { 'line-color': '#10201b', 'line-width': 5 } });
-      map.addLayer({ id: 'draw-line', type: 'line', source: 'draw', paint: { 'line-color': '#e9c93b', 'line-width': 2.5 } });
-      map.addLayer({ id: 'draw-pts', type: 'circle', source: 'draw', filter: ['==', '$type', 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#e9c93b', 'circle-stroke-color': '#10201b', 'circle-stroke-width': 2 } });
-      readFrame(); paintDraw();
-    });
-    map.on('click', (e) => {
-      if (state.shapeKind !== 'draw' || state.drawClosed) return;
-      state.draw.push([e.lngLat.lng, e.lngLat.lat]);
-      paintDraw(); readFrame();
-    });
-    map.on('dblclick', (e) => {
-      if (state.shapeKind !== 'draw' || state.drawClosed) return;
-      e.preventDefault();
-      closeDraw();
-    });
+    map.on('move', () => { renderFrame(); readFrame(); });
+    map.on('load', () => { loaded = true; renderFrame(); readFrame(); });
+    initDrawing();
   } catch (err) {
     $('map').append(el('p', { className: 'empty', textContent: String(err.message || err) }));
   }
@@ -145,7 +152,7 @@ async function initMap() {
   layoutFrame();
 }
 
-/** The template shape, in screen pixels of the map pane. */
+/** A template shape (rectangle, circle, hexagon, stencil), in screen pixels of the map pane. */
 function screenShape() {
   const wrap = $('mapWrap'), W = wrap.clientWidth, H = wrap.clientHeight, cx = W / 2, cy = H / 2;
   if (state.shapeKind === 'rect') {
@@ -153,82 +160,263 @@ function screenShape() {
     const w = Math.min(W * 0.74, H * 0.74 * ratio), h = w / ratio;
     return [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]];
   }
+  if (state.shapeKind === 'stencil') {
+    if (!state.stencil) return null;
+    const side = Math.min(W, H) * 0.78;
+    return state.stencil.ring.map((p) => [cx + p[0] * side, cy + p[1] * side]);
+  }
   const r = Math.min(W, H) * 0.37, n = state.shapeKind === 'hex' ? 6 : 72, pts = [];
   for (let k = 0; k < n; k++) pts.push([cx + Math.cos(k / n * 2 * Math.PI) * r, cy + Math.sin(k / n * 2 * Math.PI) * r]);
   return pts;
 }
+const toScreen = (p) => { const q = map.project(p); return [q.x, q.y]; };
+const toLngLat = (p) => { const q = map.unproject(p); return [q.lng, q.lat]; };
+const path = (pts, close) => (pts.length ? 'M' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('L') + (close ? 'Z' : '') : '');
 
 function layoutFrame() {
   const wrap = $('mapWrap');
   if (wrap.hidden || DEMO) return;
-  const W = wrap.clientWidth, H = wrap.clientHeight;
-  const svg = $('frame');
-  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-  const drawing = state.shapeKind === 'draw';
-  svg.hidden = drawing;
-  if (!drawing) {
-    const pts = screenShape();
-    const d = 'M' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('L') + 'Z';
-    $('frameMask').setAttribute('d', `M0 0H${W}V${H}H0Z${d}`);
-    $('frameLine').setAttribute('d', d);
-    const top = pts.reduce((a, p) => (p[1] < a[1] ? p : a));
-    const left = Math.min(...pts.map((p) => p[0]));
-    Object.assign($('frameLabel').style, { left: (state.shapeKind === 'rect' ? left : top[0] - 40) + 'px', top: (top[1] - 30) + 'px' });
-  }
-  $('frameLabel').hidden = drawing;
-  readFrame();
+  $('frame').setAttribute('viewBox', `0 0 ${wrap.clientWidth} ${wrap.clientHeight}`);
+  renderFrame(); readFrame();
 }
 
+/** Draws the outline, the dimmed surroundings and, for a drawn shape, its points. */
+function renderFrame() {
+  if (DEMO || !map || $('mapWrap').hidden) return;
+  const wrap = $('mapWrap'), W = wrap.clientWidth, H = wrap.clientHeight;
+  const drawing = state.shapeKind === 'draw';
+  const pts = drawing ? state.draw.map(toScreen) : screenShape() || [];
+  const closed = drawing ? state.drawClosed : pts.length > 2;
+  $('frameMask').setAttribute('d', closed ? `M0 0H${W}V${H}H0Z${path(pts, true)}` : '');
+  $('frameLine').setAttribute('d', path(pts, closed));
+  const label = $('frameLabel');
+  label.hidden = !closed;
+  if (closed) {
+    const top = pts.reduce((a, p) => (p[1] < a[1] ? p : a)), left = Math.min(...pts.map((p) => p[0]));
+    Object.assign(label.style, { left: Math.max(8, state.shapeKind === 'rect' ? left : top[0] - 40) + 'px', top: Math.max(8, top[1] - 30) + 'px' });
+  }
+  const g = $('handles');
+  g.replaceChildren();
+  if (!drawing) return;
+  if (closed) {
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      g.append(svgEl('circle', { class: 'mid', cx: (p[0] + q[0]) / 2, cy: (p[1] + q[1]) / 2, r: 5, 'data-m': i }));
+    });
+  }
+  pts.forEach((p, i) => {
+    const first = !closed && i === 0 && pts.length >= 3;
+    g.append(svgEl('circle', { class: 'v' + (first ? ' first' : '') + (closed ? ' live' : ''), cx: p[0], cy: p[1], r: first ? 10 : 6.5, 'data-i': i }));
+  });
+}
+
+/** Works out the area (bbox and outline in degrees) from what is on the map. */
 function readFrame() {
   if (!map || $('mapWrap').hidden) return;
-  let ring;
-  if (state.shapeKind === 'draw') {
-    ring = state.drawClosed ? state.draw : null;
-    if (!ring) { state.bbox = null; state.shape = null; updateArea(); return; }
-  } else ring = screenShape().map((p) => { const q = map.unproject(p); return [q.lng, q.lat]; });
+  let ring = null;
+  if (state.shapeKind === 'draw') ring = state.drawClosed && state.draw.length >= 3 ? state.draw : null;
+  else { const pts = screenShape(); ring = pts ? pts.map(toLngLat) : null; }
+  if (!ring) { state.bbox = null; state.shape = null; updateArea(); return; }
   const lons = ring.map((p) => p[0]), lats = ring.map((p) => p[1]);
   state.bbox = { w: Math.min(...lons), e: Math.max(...lons), s: Math.min(...lats), n: Math.max(...lats) };
-  state.shape = state.shapeKind === 'rect' ? null : ring;
+  state.shape = state.shapeKind === 'rect' ? null : ring.map((p) => p.slice());
   updateArea();
 }
 
-function paintDraw() {
-  if (!map || !map.getSource('draw')) return;
-  const features = [];
-  if (state.shapeKind === 'draw' && state.draw.length) {
-    for (const p of state.draw) features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: p }, properties: {} });
-    if (state.drawClosed) features.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [state.draw.concat([state.draw[0]])] }, properties: {} });
-    else if (state.draw.length > 1) features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: state.draw }, properties: {} });
-  }
-  map.getSource('draw').setData({ type: 'FeatureCollection', features });
-  $('drawClose').disabled = state.drawClosed || state.draw.length < 3;
+// ---- drawing a shape by hand -------------------------------------------------
+let panHold = false;
+const drawingOpen = () => state.shapeKind === 'draw' && !state.drawClosed;
+function syncDrawMode() {
+  if (!map) return;
+  const open = drawingOpen();
+  if (open && !panHold) map.dragPan.disable(); else map.dragPan.enable();
+  if (state.shapeKind === 'draw') map.doubleClickZoom.disable(); else map.doubleClickZoom.enable();
+  const c = map.getCanvasContainer();
+  c.style.cursor = open ? (panHold ? 'grab' : 'crosshair') : '';
+  c.style.touchAction = open ? 'none' : '';
+  map.getCanvas().style.touchAction = open ? 'none' : '';
+}
+function initDrawing() {
+  const wrap = $('mapWrap'), box = map.getCanvasContainer();
+  const local = (e) => { const r = wrap.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+
+  // press and drag: a freehand stroke. A plain click: one point.
+  box.addEventListener('pointerdown', (e) => {
+    if (!drawingOpen() || panHold || e.button !== 0 || !e.isPrimary) return;
+    const start = local(e), stroke = [start];
+    let free = false;
+    const move = (ev) => {
+      const p = local(ev), last = stroke[stroke.length - 1];
+      if (!free && Math.hypot(p[0] - start[0], p[1] - start[1]) > 7) free = true;
+      if (free && Math.hypot(p[0] - last[0], p[1] - last[1]) > 3) {
+        stroke.push(p);
+        $('frameLive').setAttribute('d', path(stroke, false));
+      }
+    };
+    const up = (ev) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      $('frameLive').setAttribute('d', '');
+      if (ev.type === 'pointercancel') return;
+      if (!free) { addPoint(start); return; }
+      const lasso = state.draw.length === 0;
+      const pts = lasso ? simplifyRing(stroke, 2.5, 90) : simplifyPath(stroke, 2.5);
+      state.draw.push(...pts.map(toLngLat));
+      const first = toScreen(state.draw[0]), end = stroke[stroke.length - 1];
+      if (lasso || (state.draw.length >= 3 && Math.hypot(end[0] - first[0], end[1] - first[1]) < 18)) closeDraw();
+      else { renderFrame(); renderDrawTools(); }
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+  box.addEventListener('dblclick', (e) => { if (drawingOpen()) { e.preventDefault(); closeDraw(); } });
+
+  // the points: the first one closes the shape; once closed they can be dragged, added and removed
+  const handles = $('handles');
+  let lastTap = { i: -1, at: 0 };
+  const removePoint = (i) => {
+    if (state.draw.length <= 3) return;
+    state.draw.splice(i, 1);
+    renderFrame(); readFrame();
+  };
+  handles.addEventListener('pointerdown', (e) => {
+    const c = e.target.closest('circle');
+    if (!c || e.button !== 0) return;
+    e.preventDefault(); e.stopPropagation();
+    if (!state.drawClosed) { if (c.classList.contains('first')) closeDraw(); return; }
+    let i, moved = false;
+    const fresh = c.dataset.m !== undefined, from = local(e);
+    if (fresh) { i = Number(c.dataset.m) + 1; state.draw.splice(i, 0, toLngLat(from)); } else i = Number(c.dataset.i);
+    // two quick presses on the same point: remove it (the points are redrawn between
+    // the presses, so the browser's own double-click event cannot be relied on)
+    if (!fresh && lastTap.i === i && performance.now() - lastTap.at < 400) { lastTap = { i: -1, at: 0 }; removePoint(i); return; }
+    wrap.classList.add('dragging');
+    const move = (ev) => {
+      const p = local(ev);
+      if (Math.hypot(p[0] - from[0], p[1] - from[1]) > 3) moved = true;
+      if (moved) { state.draw[i] = toLngLat(p); renderFrame(); }
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      wrap.classList.remove('dragging');
+      lastTap = moved || fresh ? { i: -1, at: 0 } : { i, at: performance.now() };
+      renderFrame(); readFrame();
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+  });
+  handles.addEventListener('contextmenu', (e) => {
+    const c = e.target.closest('circle.v');
+    if (!c || !state.drawClosed) return;
+    e.preventDefault();
+    removePoint(Number(c.dataset.i));
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (state.step !== 1 || !drawingOpen() || /^(INPUT|SELECT|TEXTAREA)$/.test(e.target.tagName)) return;
+    if (e.code === 'Space') { e.preventDefault(); if (!panHold) { panHold = true; syncDrawMode(); } }
+    else if (e.key === 'Enter') { e.preventDefault(); closeDraw(); }
+    else if (e.key === 'Backspace' || e.key === 'Escape') { e.preventDefault(); undoPoint(); }
+  });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space' && panHold) { panHold = false; syncDrawMode(); } });
+}
+function addPoint(screen) {
+  const last = state.draw.length ? toScreen(state.draw[state.draw.length - 1]) : null;
+  if (last && Math.hypot(last[0] - screen[0], last[1] - screen[1]) < 4) return;      // the second click of a double click
+  state.draw.push(toLngLat(screen));
+  renderFrame(); renderDrawTools();
+}
+function undoPoint() {
+  if (state.drawClosed) return;
+  state.draw.pop();
+  renderFrame(); renderDrawTools();
 }
 function closeDraw() {
-  // a double click also sent two clicks: drop points that sit on the previous one
-  const pts = state.draw.filter((p, i, a) => i === 0 || Math.hypot(p[0] - a[i - 1][0], p[1] - a[i - 1][1]) > 1e-7);
-  if (pts.length < 3) { $('tierMsg').textContent = t('drawNeed'); state.draw = pts; paintDraw(); return; }
-  state.draw = pts; state.drawClosed = true;
-  paintDraw(); readFrame();
+  if (state.draw.length < 3) { $('tierMsg').textContent = t('drawNeed'); $('tierMsg').dataset.level = 'bad'; return; }
+  state.drawClosed = true;
+  syncDrawMode(); renderFrame(); readFrame(); renderDrawTools();
 }
+function resetDraw() {
+  state.draw = []; state.drawClosed = false;
+  syncDrawMode(); renderFrame(); readFrame(); renderDrawTools();
+}
+function renderDrawTools() {
+  const mode = state.drawClosed ? 'closed' : state.draw.length ? 'open' : 'empty';
+  $('drawHow').replaceChildren(...t('drawHow_' + mode).split('|').map((s) => el('li', { textContent: s })));
+  $('drawClose').hidden = state.drawClosed;
+  $('drawClose').disabled = state.draw.length < 3;
+  $('drawUndo').hidden = state.drawClosed;
+  $('drawUndo').disabled = !state.draw.length;
+  $('drawReset').disabled = !state.draw.length;
+  const hint = $('mapHint');
+  hint.hidden = state.shapeKind !== 'draw' || DEMO;
+  hint.textContent = t('hint_' + mode);
+}
+/** Turns the current template into a drawn shape, so its points can be moved. */
+function templateToPoints() {
+  const pts = screenShape();
+  if (!map || !pts) return;
+  state.draw = (pts.length > 8 ? simplifyRing(pts, 2, 40) : pts).map(toLngLat);
+  state.drawClosed = true;
+  setShape('draw');
+}
+
+// ---- stencil: a shape from a picture -----------------------------------------
+function initStencil() {
+  $('stencilFile').addEventListener('change', async () => {
+    const file = $('stencilFile').files[0];
+    if (!file) return;
+    const msg = $('stencilMsg');
+    msg.textContent = '…'; msg.dataset.level = '';
+    let res;
+    try { res = await outlineFromFile(file); } catch { res = { error: 'image' }; }
+    if (res.error) { msg.textContent = t('stencil_' + res.error); msg.dataset.level = 'bad'; return; }
+    state.stencil = { ring: res.ring, name: file.name };
+    $('stencilFile').value = '';
+    renderStencil();
+    if (DEMO) demoShape(); else { renderFrame(); readFrame(); }
+  });
+}
+function renderStencil() {
+  const thumb = $('stencilThumb'), msg = $('stencilMsg');
+  $('toPoints').hidden = DEMO || state.shapeKind === 'draw' || (state.shapeKind === 'stencil' && !state.stencil);
+  thumb.toggleAttribute('hidden', !state.stencil);
+  if (state.stencil) {
+    thumb.firstElementChild.setAttribute('d', 'M' + state.stencil.ring.map((p) => p[0].toFixed(3) + ' ' + p[1].toFixed(3)).join('L') + 'Z');
+    msg.textContent = t('stencilOk'); msg.dataset.level = '';
+  } else if (msg.dataset.level !== 'bad') msg.textContent = t('stencilNeed');
+}
+
 function setShape(kind) {
   state.shapeKind = kind;
   for (const b of document.querySelectorAll('#shapes button')) b.setAttribute('aria-pressed', String(b.dataset.shape === kind));
   $('ratioField').hidden = kind !== 'rect';
   $('drawTools').hidden = kind !== 'draw';
-  if (map) { if (kind === 'draw') map.doubleClickZoom.disable(); else map.doubleClickZoom.enable(); map.getCanvas().style.cursor = kind === 'draw' ? 'crosshair' : ''; }
-  if (DEMO) { if (state.demoScene) demoShape(); } else { paintDraw(); layoutFrame(); }
+  $('stencilTools').hidden = kind !== 'stencil';
+  renderDrawTools(); renderStencil(); syncDrawMode();
+  if (DEMO) { if (state.demoScene) demoShape(); } else layoutFrame();
 }
 function demoShape() {
-  const b = state.demoScene.bbox, cx = (b.w + b.e) / 2, cy = (b.s + b.n) / 2;
-  const n = state.shapeKind === 'hex' ? 6 : state.shapeKind === 'circle' ? 72 : 0;
-  state.shape = n ? Array.from({ length: n }, (_, k) => [cx + Math.cos(k / n * 2 * Math.PI) * (b.e - b.w) / 2, cy + Math.sin(k / n * 2 * Math.PI) * (b.n - b.s) / 2]) : null;
+  const b = state.demoScene.bbox, cx = (b.w + b.e) / 2, cy = (b.s + b.n) / 2, rx = (b.e - b.w) / 2, ry = (b.n - b.s) / 2;
+  if (state.shapeKind === 'stencil') state.shape = state.stencil ? state.stencil.ring.map((p) => [cx + p[0] * 2 * rx, cy - p[1] * 2 * ry]) : null;
+  else {
+    const n = state.shapeKind === 'hex' ? 6 : state.shapeKind === 'circle' ? 72 : 0;
+    state.shape = n ? Array.from({ length: n }, (_, k) => [cx + Math.cos(k / n * 2 * Math.PI) * rx, cy + Math.sin(k / n * 2 * Math.PI) * ry]) : null;
+  }
   markStale();
 }
 
 function updateArea(quiet) {
+  const msg = $('tierMsg');
   if (!state.bbox) {
-    $('areaSize').textContent = '–'; $('tierMsg').textContent = state.shapeKind === 'draw' ? '' : $('tierMsg').textContent;
-    $('next').disabled = state.step === 1;
+    $('areaSize').textContent = '–';
+    if (msg.dataset.level !== 'bad' || state.shapeKind !== 'draw') { msg.textContent = ''; msg.dataset.level = ''; }
+    renderNav();
     return;
   }
   const g = state.geo = makeProjection(state.bbox);
@@ -237,11 +425,10 @@ function updateArea(quiet) {
   $('areaSize').textContent = txt;
   $('frameLabel').textContent = txt;
   state.tier = tierFor(Math.max(g.widthM, g.heightM) / 1000);
-  const msg = $('tierMsg');
   msg.textContent = t('tier_' + state.tier, { max: LIMITS.maxKm });
   msg.dataset.level = state.tier === 'tooBig' || state.tier === 'tooSmall' ? 'bad' : 'ok';
-  $('next').disabled = state.step === 1 && msg.dataset.level === 'bad';
-  if (!quiet) { state.stale = true; }
+  renderNav();
+  if (!quiet) state.stale = true;
 }
 
 function initArea() {
@@ -273,7 +460,10 @@ function initArea() {
   $('ratio').addEventListener('change', layoutFrame);
   for (const b of document.querySelectorAll('#shapes button')) b.addEventListener('click', () => setShape(b.dataset.shape));
   $('drawClose').addEventListener('click', closeDraw);
-  $('drawReset').addEventListener('click', () => { state.draw = []; state.drawClosed = false; paintDraw(); readFrame(); });
+  $('drawUndo').addEventListener('click', undoPoint);
+  $('drawReset').addEventListener('click', resetDraw);
+  $('toPoints').addEventListener('click', templateToPoints);
+  initStencil();
 }
 
 // ---- step 2: size ------------------------------------------------------------
@@ -293,12 +483,13 @@ function updateSize() {
     const depth = w * g.heightM / g.widthM, scale = Math.round(g.widthM * 1000 / w);
     $('depthOut').textContent = depth.toFixed(0) + ' mm';
     $('scaleOut').textContent = '1 : ' + scale.toLocaleString(getLang());
+    $('sizeSum').textContent = `${w.toFixed(0)} × ${depth.toFixed(0)} mm`;
     $('readout').textContent = `${w.toFixed(0)} × ${depth.toFixed(0)} mm, 1 : ${scale.toLocaleString(getLang())}`;
     $('readout').hidden = false;
   }
 }
 function initSize() {
-  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs']) {
+  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs', 'roofDetails']) {
     $(id).addEventListener('input', () => { updateSize(); renderLayers(); markStale(); });
   }
 }
@@ -310,20 +501,24 @@ function collectParams() {
   p.buildingScale = Number($('bScale').value);
   p.roofShapes = $('roofShapes').checked;
   p.guessRoofs = $('guessRoofs').checked;
+  p.roofDetails = $('roofDetails').checked;
   if (state.tier !== 'city') for (const id of CITY_ONLY) p.layers[id].on = false;
   return p;
 }
 
-// ---- step 3: layers ----------------------------------------------------------
+// ---- step 2: layers and colours ----------------------------------------------
 function renderLayers() {
   const box = $('layers');
   if (!box) return;
   box.innerHTML = '';
+  for (const b of document.querySelectorAll('#presets button')) b.setAttribute('aria-pressed', String(b.dataset.preset === state.preset));
+  $('monoNote').hidden = !state.mono;
   const s = mmPerM(), lod = detailFor(s), now = Math.round(1000 / s).toLocaleString(getLang());
   for (const id of UI_LAYERS) {
     const L = state.params.layers[id];
+    if (state.mono && (id === 'markings' || id === 'vehicles')) continue;       // flush or tiny: they need a colour of their own
     const cityLock = CITY_ONLY.has(id) && state.tier !== 'city';
-    const scaleLock = NEEDS[id] && id !== 'paths' && !lod[NEEDS[id][0]];
+    const scaleLock = NEEDS[id] && !lod[NEEDS[id][0]];
     const row = el('div', { className: 'layer' + (!L.on || cityLock ? ' off' : '') });
     const cb = el('input', { type: 'checkbox', className: 'layerToggle', checked: L.on && !cityLock, disabled: cityLock, id: 'on_' + id });
     cb.addEventListener('change', () => { L.on = cb.checked; row.classList.toggle('off', !L.on); renderFilaments(); markStale(); });
@@ -339,32 +534,40 @@ function renderLayers() {
       const input = el('input', { type: 'color', value: c });
       input.setAttribute('aria-label', `${t('L_' + id)} ${k + 1}`);
       input.addEventListener('input', () => {
+        if (state.mono) { paintAll(input.value, input); return; }
         L.colors[k] = input.value;
         const part = state.model && state.model.layers.find((x) => x.id === id && x.k === k);
         if (part) { part.color = input.value; if (preview) preview.setColor(part.key, input.value); }
+        state.preset = '';
         renderFilaments(); renderStats(); renderExport();
       });
       input.addEventListener('change', () => { if (REASSIGN.has(id) && L.colors.length > 1) markStale(); });
       sw.append(input);
     });
-    if (MAX_COLORS[id] > 1) {
+    if (MAX_COLORS[id] > 1 && !state.mono) {
       const add = el('button', { type: 'button', textContent: '+', title: t('addColor'), disabled: L.colors.length >= MAX_COLORS[id] });
       add.setAttribute('aria-label', `${t('L_' + id)}: ${t('addColor')}`);
-      add.addEventListener('click', () => { const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); renderLayers(); markStale(); });
+      add.addEventListener('click', () => { const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); state.preset = ''; renderLayers(); markStale(); });
       const rem = el('button', { type: 'button', textContent: '−', title: t('removeColor'), disabled: L.colors.length <= 1 });
       rem.setAttribute('aria-label', `${t('L_' + id)}: ${t('removeColor')}`);
-      rem.addEventListener('click', () => { L.colors.pop(); renderLayers(); markStale(); });
+      rem.addEventListener('click', () => { L.colors.pop(); state.preset = ''; renderLayers(); markStale(); });
       sw.append(add, rem);
     }
     row.append(sw);
     if (cityLock) row.append(el('small', { className: 'lock', textContent: t('needCity') }));
     else if (scaleLock) row.append(el('small', { className: 'lock', textContent: t('fromScale', { n: Math.round(1000 / NEEDS[id][1]).toLocaleString(getLang()), now }) }));
-    else if (STR_HINT.has(id)) row.append(el('small', { textContent: t('H_' + id) }));
+    else if (HINTS.has(id)) row.append(el('small', { textContent: t('H_' + id) }));
     box.append(row);
   }
   renderFilaments();
 }
-const STR_HINT = new Set(['terrain', 'buildings', 'roofs', 'green', 'paths', 'rails', 'trees', 'vehicles']);
+/** One filament: every part takes the same colour. */
+function paintAll(color, from) {
+  for (const L of Object.values(state.params.layers)) L.colors = L.colors.map(() => color);
+  if (state.model) for (const part of state.model.layers) { part.color = color; if (preview) preview.setColor(part.key, color); }
+  for (const i of document.querySelectorAll('#layers input[type="color"]')) if (i !== from) i.value = color;
+  renderFilaments(); renderStats(); renderExport();
+}
 
 /** The filament list: from the model when there is one, otherwise from the settings. */
 function currentPlan() {
@@ -378,11 +581,13 @@ function currentPlan() {
   return filamentPlan(parts);
 }
 function renderFilaments() {
+  const { slots } = currentPlan();
+  const count = slots.length === 1 ? t('filamentsOne') : t('filamentsN', { n: slots.length });
+  $('layersSum').textContent = count;
   for (const box of [$('filaments'), $('filaments2')]) {
     if (!box) continue;
-    const { slots } = currentPlan();
     box.innerHTML = '';
-    box.append(el('h3', { textContent: `${t('filaments')}: ${t('filamentsN', { n: slots.length })}` }));
+    box.append(el('h3', { textContent: `${t('filaments')}: ${count}` }));
     const ol = el('ol');
     slots.forEach((sl, i) => {
       const names = [...new Set(sl.parts.map((p) => { const id = p.replace(/-\d+$/, ''); return state.params.layers[id] ? t('L_' + id) : p; }))];
@@ -394,39 +599,62 @@ function renderFilaments() {
   }
 }
 
-// ---- step 4: scene and generation --------------------------------------------
+// ---- step 2: the preview, its light, and what is under the pointer ----------
+const NAME_KIND = { buildings: 'building', roofs: 'building', water: 'water', paths: 'water', green: 'green', trees: 'green' };
+function onHover(hit) {
+  const tip = $('tip');
+  const names = state.model && state.model.info.names;
+  let found = null;
+  if (hit && names && names.length && NAME_KIND[hit.id] && !isBlocking()) {
+    const kind = NAME_KIND[hit.id], p = [hit.x, hit.y];
+    for (const n of names) if (n.kind === kind && pointInRing(p, n.ring)) { found = n; break; }
+  }
+  if (!found) { tip.hidden = true; return; }
+  const box = $('viewWrap').getBoundingClientRect();
+  tip.textContent = found.name;
+  tip.hidden = false;
+  tip.style.left = Math.min(box.width - tip.offsetWidth - 8, Math.max(8, hit.clientX - box.left + 14)) + 'px';
+  tip.style.top = Math.max(8, hit.clientY - box.top - tip.offsetHeight - 10) + 'px';
+}
 function ensurePreview() {
   if (preview) return;
   try {
-    preview = new Preview($('view'), { background: state.scene.bg });
+    preview = new Preview($('view'), { onHover, textures: state.scene.textures });
     preview.setLight(state.scene.az, state.scene.el);
-    if (state.model) { preview.setLayers(state.model.layers, state.model.info); $('viewEmpty').hidden = true; }
-  } catch (err) { $('viewEmpty').textContent = String(err.message || err); }
+    preview.setShadows(state.scene.shadows);
+    if (state.model) preview.setLayers(state.model.layers, state.model.info);
+  } catch (err) { state.failed = String(err.message || err); }
 }
-function renderScene() {
-  for (const b of document.querySelectorAll('#backgrounds button')) b.setAttribute('aria-pressed', String(b.dataset.bg === state.scene.bg));
+function renderLight() {
   const dirs = getLang() === 'it' ? ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'] : ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  $('sunAzOut').textContent = dirs[Math.round(state.scene.az / 45) % 8] + ' ' + state.scene.az + '°';
+  const from = dirs[Math.round(state.scene.az / 45) % 8];
+  $('sunAzOut').textContent = from + ' ' + state.scene.az + '°';
   $('sunElOut').textContent = state.scene.el + '°';
-  $('generate').textContent = t(state.model ? 'regenerate' : 'generate');
-  $('generate').disabled = state.busy;
+  $('lightSum').textContent = `${from}, ${state.scene.el}°`;
 }
-function initScene() {
-  for (const b of document.querySelectorAll('#backgrounds button')) {
-    b.addEventListener('click', () => { state.scene.bg = b.dataset.bg; if (preview) preview.setBackground(state.scene.bg); renderScene(); });
-  }
+function initLight() {
   const light = () => {
     state.scene.az = Number($('sunAz').value); state.scene.el = Number($('sunEl').value);
     if (preview) preview.setLight(state.scene.az, state.scene.el);
-    renderScene();
+    renderLight();
   };
   $('sunAz').addEventListener('input', light);
   $('sunEl').addEventListener('input', light);
   $('shadows').addEventListener('change', () => { state.scene.shadows = $('shadows').checked; if (preview) preview.setShadows(state.scene.shadows); });
-  $('generate').addEventListener('click', () => generate());
-  $('retry').addEventListener('click', () => generate());
+  $('textures').addEventListener('change', () => { state.scene.textures = $('textures').checked; if (preview) preview.setTextures(state.scene.textures); });
+  for (const id of ['retry', 'retry2']) $(id).addEventListener('click', () => generate());
+  $('backToArea').addEventListener('click', () => goto(1));
 }
 
+// ---- generation ----------------------------------------------------------------
+function areaKey() {
+  const b = state.bbox;
+  if (!b) return '';
+  const sh = state.shape ? state.shape.length + ':' + state.shape.reduce((a, p) => a + p[0] * 3 + p[1], 0).toFixed(6) : 'rect';
+  return [b.w, b.s, b.e, b.n].map((v) => v.toFixed(6)).join(',') + '|' + sh;
+}
+/** True while the view must be covered: there is no model yet for the area on the map. */
+const isBlocking = () => state.step > 1 && (!state.model || state.modelKey !== areaKey());
 function markStale() {
   state.stale = true;
   renderFilaments();
@@ -437,17 +665,39 @@ function schedule(ms) {
   timer = setTimeout(() => { if (state.step > 1 && state.bbox) generate(); }, ms);
 }
 function renderStatus(stage) {
-  const box = $('status');
-  if (state.step === 1) { box.hidden = true; return; }
+  const chip = $('status'), load = $('loading');
+  if (state.step === 1) { chip.hidden = true; load.hidden = true; return; }
+  const blocking = isBlocking();
+  load.hidden = !blocking;
+  $('view').classList.toggle('covered', blocking);
+  if (blocking) {
+    chip.hidden = true;
+    $('tip').hidden = true;
+    const failed = !!state.failed && !state.busy;
+    load.classList.toggle('failed', failed);
+    $('loadTitle').textContent = failed ? t('errorTitle') : t('loadTitle');
+    $('loadError').hidden = !failed;
+    $('loadErrorText').textContent = failed ? state.failed : '';
+    $('loadStage').hidden = $('loadBarBox').hidden = $('loadNote').hidden = failed;
+    if (stage) $('loadStage').textContent = stage;
+    else if (!state.busy) $('loadStage').textContent = t('loadNet');
+    $('loadBar').style.width = Math.round(Math.max(0.04, state.progress) * 100) + '%';
+    $('loadNote').textContent = state.tier === 'city' ? '' : t('loadNote');
+    return;
+  }
   if (state.busy) {
-    box.hidden = false; box.className = 'status';
-    $('statusText').textContent = t(state.model ? 'stale' : 'working') + (stage ? ': ' + stage.toLowerCase() : '…');
+    chip.hidden = false; chip.className = 'status';
+    $('statusText').textContent = t('stale') + (stage ? ': ' + stage.toLowerCase() : '…');
     $('retry').hidden = true;
   } else if (state.failed) {
-    box.hidden = false; box.className = 'status bad';
+    chip.hidden = false; chip.className = 'status bad';
     $('statusText').textContent = t('errorTitle') + '. ' + state.failed;
     $('retry').hidden = false;
-  } else box.hidden = true;
+  } else chip.hidden = true;
+}
+function setProgress(key) {
+  const i = STAGES.indexOf(key);
+  if (i >= 0) state.progress = Math.max(state.progress, (i + 0.5) / STAGES.length);
 }
 function logLine(text) {
   const li = el('li', { className: 'run', textContent: text });
@@ -466,25 +716,27 @@ async function generate() {
   if (!state.bbox) return;
   if (state.busy) { state.queued = true; return; }
   clearTimeout(timer);
-  state.busy = true; state.failed = false; state.stale = false;
-  renderScene(); renderStatus();
+  state.busy = true; state.failed = false; state.stale = false; state.progress = 0;
   $('error').hidden = true; $('warnings').innerHTML = ''; $('log').innerHTML = '';
+  renderStatus(t('loadNet'));
   const started = performance.now();
   const warnings = [];
+  const key = areaKey();
   try {
     const bbox = { ...state.bbox }, shape = state.shape ? state.shape.map((p) => p.slice()) : null;
     const geo = makeProjection(bbox), tier = state.tier;
     const params = collectParams();
-    const key = [bbox.w, bbox.s, bbox.e, bbox.n].map((v) => v.toFixed(6)).join(',');
+    const boxKey = [bbox.w, bbox.s, bbox.e, bbox.n].map((v) => v.toFixed(6)).join(',');
     let dem, osmText = null, elements = null;
     if (state.demoScene) {
       dem = state.demoScene.dem; elements = state.demoScene.elements;
+      if (QUERY.get('slow')) await new Promise((r) => setTimeout(r, Number(QUERY.get('slow'))));
     } else {
       const wantOsm = LAYER_ORDER.some((id) => id !== 'terrain' && params.layers[id].on);
       const osmJob = (async () => {
         if (!wantOsm) return null;
         const line = logLine(t('p_osm'));
-        const k = key + tier;
+        const k = boxKey + tier;
         if (cache.osm.has(k)) { line.done(t('cached')); return cache.osm.get(k); }
         try {
           const text = await fetchOsm(bbox, tier, (h) => line.set(t('p_server', { h })));
@@ -495,23 +747,24 @@ async function generate() {
       })();
       const demJob = (async () => {
         const line = logLine(t('p_dem'));
-        if (cache.dem.has(key)) { line.done(t('cached')); return cache.dem.get(key); }
+        if (cache.dem.has(boxKey)) { line.done(t('cached')); return cache.dem.get(boxKey); }
         try {
           const d = await fetchDem(bbox, geo.widthM, geo.heightM, 321, (a, b) => line.set(t('p_tiles', { a, b })));
-          cache.dem.clear(); cache.dem.set(key, d);
+          cache.dem.clear(); cache.dem.set(boxKey, d);
           line.done(`${d.nx} × ${d.ny}`);
           return d;
         } catch (err) { line.fail(err.message); throw err; }
       })();
       [osmText, dem] = await Promise.all([osmJob, demJob]);
     }
+    setProgress('net');
     const result = await runWorker({ bbox, shape, dem: { nx: dem.nx, ny: dem.ny, data: dem.data }, osmText, elements, params });
     warnings.push(...result.warnings);
-    const hadModel = !!state.model;
+    const sameArea = !!state.model && state.modelKey === key;
     state.model = { layers: result.layers, info: result.info };
-    $('viewEmpty').hidden = true;
+    state.modelKey = key;
     ensurePreview();
-    if (preview) preview.setLayers(result.layers, result.info, hadModel);
+    if (preview) preview.setLayers(result.layers, result.info, sameArea);
     logLine(t('p_done', { s: ((performance.now() - started) / 1000).toFixed(1) })).li.className = '';
   } catch (err) {
     state.failed = String(err.message || err);
@@ -520,7 +773,12 @@ async function generate() {
   }
   for (const w of [...new Set(warnings)]) $('warnings').append(el('li', { textContent: t('w_' + w) }));
   state.busy = false;
-  renderScene(); renderStats(); renderFilaments(); renderExport(); renderStatus();
+  // four filaments means four: with water in the model, greenery gives up its colour
+  if (state.preset === 'four' && state.model && !state.failed) {
+    const wet = state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
+    if (wet !== state.presetWet) applyPreset('four');
+  }
+  renderStats(); renderFilaments(); renderExport(); renderStatus();
   if (state.queued || state.stale) { state.queued = false; schedule(50); }
 }
 
@@ -532,6 +790,7 @@ function runWorker(payload) {
       const m = e.data;
       if (m.type === 'progress') {
         const label = t('p_' + m.key);
+        setProgress(m.key);
         if (label !== last) { if (line) line.done(); line = logLine(label); last = label; }
       } else if (m.type === 'done') { if (line) line.done(); worker.terminate(); resolve(m); }
       else if (m.type === 'error') { if (line) line.fail(m.message); worker.terminate(); reject(new Error(m.message)); }
@@ -564,13 +823,13 @@ function renderStats() {
   box.hidden = false;
 }
 
-// ---- step 5: export ----------------------------------------------------------
+// ---- step 3: export ----------------------------------------------------------
 function renderExport() {
   const fmt = (document.querySelector('input[name="fmt"]:checked') || {}).value || 'bambu';
   $('fmtNote').textContent = t('fmtNote_' + fmt);
   $('bambuOpts').hidden = fmt !== 'bambu';
   $('printerBox').hidden = !$('withColors').checked;
-  const ready = !!state.model && !state.busy && !state.stale;
+  const ready = !!state.model && !state.busy && !state.stale && state.modelKey === areaKey();
   $('download').disabled = !ready;
   $('exportHelp').hidden = ready;
   renderFilaments();
@@ -620,10 +879,14 @@ function init() {
   });
   if (QUERY.has('vehicles')) state.params.layers.vehicles.on = true;
   for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
-  initArea(); initSize(); initScene(); initExport(); initLang();
-  setShape('rect');
+  initArea(); initSize(); initLight(); initExport(); initLang();
+  setShape(QUERY.get('shape') || 'rect');
+  if (QUERY.get('preset')) applyPreset(QUERY.get('preset'));
   goto(1);
-  initMap().then(() => { if (QUERY.get('step')) goto(Number(QUERY.get('step'))); });
+  initMap().then(() => {
+    if (DEMO && QUERY.get('shape')) setShape(QUERY.get('shape'));
+    if (QUERY.get('step')) goto(Number(QUERY.get('step')));
+  });
 }
 init();
-window.__plastico = { state, generate, goto, get preview() { return preview; } };
+window.__plastico = { state, generate, goto, setShape, applyPreset, get preview() { return preview; }, get map() { return map; } };

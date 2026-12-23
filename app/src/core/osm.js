@@ -137,6 +137,7 @@ export function parseOsm(elements, toXY) {
   const out = {
     buildings: [], parts: [], roads: [], roadAreas: [], footLines: [], footAreas: [], rails: [],
     lakes: [], riverAreas: [], riverLines: [], green: [], coast: [], trees: [], treeRows: [], parkings: [],
+    crossings: [], fountains: [], urban: [],
   };
   const proj = (g) => g.map((p) => toXY(p.lon, p.lat));
   const ringsOf = (el) => {
@@ -160,7 +161,10 @@ export function parseOsm(elements, toXY) {
     const t = el.tags;
     if (!t) continue;
     if (el.type === 'node') {
-      if (t.natural === 'tree' && el.lat != null) out.trees.push({ p: toXY(el.lon, el.lat), id: el.id, conifer: t.leaf_type === 'needleleaved' });
+      if (el.lat == null) continue;
+      if (t.natural === 'tree') out.trees.push({ p: toXY(el.lon, el.lat), id: el.id, conifer: t.leaf_type === 'needleleaved' });
+      else if (t.highway === 'crossing') out.crossings.push({ p: toXY(el.lon, el.lat), id: el.id });
+      else if (t.amenity === 'fountain') out.fountains.push({ p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       continue;
     }
     if (t.natural === 'coastline' && el.type === 'way' && el.geometry) { out.coast.push(el.geometry); continue; }
@@ -214,7 +218,8 @@ export function parseOsm(elements, toXY) {
         w = lanes > 0 && lanes < 12 && cls[0] > 4 ? Math.max(cls[0], lanes * 3.3) : cls[0];
       }
       const kerb = cls[2] === 1 && t.sidewalk !== 'no' && t.sidewalk !== 'none' && t.sidewalk !== 'separate';
-      out.roads.push({ line: proj(el.geometry), width: w, rank: cls[1], kerb, id: el.id, cls: t.highway, oneway: t.oneway === 'yes' });
+      out.roads.push({ line: proj(el.geometry), width: w, rank: cls[1], kerb, id: el.id, cls: t.highway, lanes: parseInt(t.lanes, 10) || 0,
+        oneway: t.oneway === 'yes' || t.junction === 'roundabout' });
       continue;
     }
     if (t.waterway && WATERWAYS[t.waterway] && el.type === 'way' && el.geometry) {
@@ -229,7 +234,17 @@ export function parseOsm(elements, toXY) {
       const rings = area(el);
       if (!rings.length) continue;
       if (t.waterway === 'riverbank' || RIVER_WATER.has(t.water)) out.riverAreas.push({ rings });
-      else out.lakes.push({ rings });
+      else out.lakes.push({ rings, name: t.name });
+      continue;
+    }
+    if (t.amenity === 'fountain') {
+      const rings = area(el);
+      if (rings.length) out.lakes.push({ rings, basin: true, name: t.name });
+      continue;
+    }
+    if (t.landuse === 'residential' || t.landuse === 'commercial' || t.landuse === 'industrial' || t.landuse === 'retail') {
+      const rings = area(el);
+      if (rings.length) out.urban.push({ rings });
       continue;
     }
     if (t.amenity === 'parking') {
@@ -248,7 +263,7 @@ export function parseOsm(elements, toXY) {
     const wood = WOOD.landuse.has(t.landuse) || WOOD.natural.has(t.natural);
     if (grass || wood) {
       const rings = area(el);
-      if (rings.length) out.green.push({ rings, kind: wood ? 1 : 0, trees: t.natural === 'wood' || t.landuse === 'forest', id: el.id });
+      if (rings.length) out.green.push({ rings, kind: wood ? 1 : 0, trees: t.natural === 'wood' || t.landuse === 'forest', id: el.id, name: t.name });
     }
   }
   return out;
@@ -269,6 +284,7 @@ const DEFAULT_HEIGHT = {
 const FLAT_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', 'supermarket', 'office', 'hangar', 'garage',
   'garages', 'carport', 'roof', 'kiosk', 'service', 'hospital', 'parking', 'stadium', 'grandstand', 'train_station',
   'transportation', 'greenhouse', 'shed', 'school', 'university', 'college', 'construction', 'container']);
+const HOUSE_TYPES = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'farm', 'cabin', 'residential', 'chapel', 'church']);
 const GREY_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', 'supermarket', 'office', 'hangar', 'garage',
   'garages', 'parking', 'train_station', 'transportation', 'service', 'stadium', 'grandstand']);
 const STONE_TYPES = new Set(['church', 'cathedral', 'chapel', 'civic', 'public', 'government', 'castle', 'monastery', 'temple', 'mosque', 'synagogue']);
@@ -295,7 +311,8 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true) {
   let shape = tags['roof:shape'] || null;
   let guessed = false;
   if (!shape) {
-    if (guessRoofs && !FLAT_TYPES.has(type) && h <= 26 && min === 0) { shape = 'hipped'; guessed = true; }
+    // Only ordinary houses get a guessed roof; anything bigger stays flat unless the map says otherwise.
+    if (guessRoofs && HOUSE_TYPES.has(type) && h <= 13 && min === 0) { shape = 'hipped'; guessed = true; }
     else shape = 'flat';
   }
   let roof = parseLength(tags['roof:height']);
@@ -307,6 +324,7 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true) {
     (GREY_TYPES.has(type) ? (seed < 0.5 ? '#b9b6ae' : '#a7a9a8') : STONE_TYPES.has(type) ? '#cfc6b0' : PLASTER[Math.floor(seed * PLASTER.length)]);
   const pitched = shape !== 'flat';
   const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] ||
-    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#b5553a') : (GREY_TYPES.has(type) ? '#8e9296' : '#a9a59b'));
-  return { h, min, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type };
+    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#b5553a') : '#8e9296');
+  return { h, min, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type, seed,
+    name: tags.name || tags['name:it'] || tags.official_name || null };
 }

@@ -16,12 +16,12 @@
 <main class="stage">
   <div id="mapWrap" class="pane">
     <div id="map"></div>
-    <svg id="frame" aria-hidden="true"><path id="frameMask"/><path id="frameLine"/></svg>
+    <svg id="frame" aria-hidden="true"><path id="frameMask"/><path id="frameLine"/><path id="frameLive"/><g id="handles"></g></svg>
     <div id="frameLabel" class="tag" aria-hidden="true"></div>
+    <div id="mapHint" class="hint" role="status" hidden></div>
   </div>
   <div id="viewWrap" class="pane" hidden>
     <div id="view"></div>
-    <p id="viewEmpty" class="empty" data-i18n="empty"></p>
     <div class="viewTools">
       <button type="button" id="zoomOut" data-i18n-title="zoomOut">−</button>
       <button type="button" id="zoomIn" data-i18n-title="zoomIn">+</button>
@@ -29,10 +29,26 @@
       <button type="button" id="full" data-i18n-title="full"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
     </div>
     <div id="readout" class="tag readoutTag" hidden></div>
-  </div>
-  <div id="status" class="status" role="status" hidden>
-    <span class="spin" aria-hidden="true"></span><span id="statusText"></span>
-    <button type="button" id="retry" data-i18n="retry" hidden></button>
+    <div id="tip" class="tip" hidden></div>
+    <div id="status" class="status" role="status" hidden>
+      <span class="spin" aria-hidden="true"></span><span id="statusText"></span>
+      <button type="button" id="retry" data-i18n="retry" hidden></button>
+    </div>
+    <div id="loading" class="loading" role="status" hidden>
+      <div class="loadCard">
+        <svg class="stack" viewBox="0 0 64 64" aria-hidden="true">
+          <path class="s1" d="M6 44 32 56 58 44 32 32Z"/><path class="s2" d="M6 32 32 44 58 32 32 20Z"/><path class="s3" d="M6 20 32 32 58 20 32 8Z"/>
+        </svg>
+        <h2 id="loadTitle"></h2>
+        <p id="loadStage"></p>
+        <div class="bar" id="loadBarBox"><i id="loadBar"></i></div>
+        <p id="loadNote" class="loadNote"></p>
+        <div id="loadError" hidden>
+          <p id="loadErrorText"></p>
+          <div class="row"><button type="button" id="retry2" class="primary" data-i18n="retry"></button><button type="button" id="backToArea" data-i18n="backToArea"></button></div>
+        </div>
+      </div>
+    </div>
   </div>
 </main>
 
@@ -51,8 +67,6 @@
     <button type="button" data-step="1"><b>1</b><span data-i18n="step1"></span></button>
     <button type="button" data-step="2"><b>2</b><span data-i18n="step2"></span></button>
     <button type="button" data-step="3"><b>3</b><span data-i18n="step3"></span></button>
-    <button type="button" data-step="4"><b>4</b><span data-i18n="step4"></span></button>
-    <button type="button" data-step="5"><b>5</b><span data-i18n="step5"></span></button>
   </nav>
 
   <section data-panel="1">
@@ -64,11 +78,12 @@
     </form>
     <ul id="searchResults" class="results"></ul>
     <div class="field"><span data-i18n="shape"></span>
-      <div id="shapes" class="seg" role="group">
-        <button type="button" data-shape="rect" data-i18n="shape_rect"></button>
-        <button type="button" data-shape="circle" data-i18n="shape_circle"></button>
-        <button type="button" data-shape="hex" data-i18n="shape_hex"></button>
-        <button type="button" data-shape="draw" data-i18n="shape_draw"></button>
+      <div id="shapes" class="shapes" role="group">
+        <button type="button" data-shape="rect"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="1"/></svg><span data-i18n="shape_rect"></span></button>
+        <button type="button" data-shape="circle"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg><span data-i18n="shape_circle"></span></button>
+        <button type="button" data-shape="hex"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12 16 19H8L4 12 8 5h8Z"/></svg><span data-i18n="shape_hex"></span></button>
+        <button type="button" data-shape="stencil"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-9.2A3.9 3.9 0 0 1 12 8.3 3.9 3.9 0 0 1 19 10.8C19 15.6 12 20 12 20Z"/></svg><span data-i18n="shape_stencil"></span></button>
+        <button type="button" data-shape="draw"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 17 8 7l7-2 4 8-6 6Z"/><circle cx="5" cy="17" r="1.6" class="dot"/><circle cx="8" cy="7" r="1.6" class="dot"/><circle cx="15" cy="5" r="1.6" class="dot"/><circle cx="19" cy="13" r="1.6" class="dot"/><circle cx="13" cy="19" r="1.6" class="dot"/></svg><span data-i18n="shape_draw"></span></button>
       </div>
     </div>
     <label class="field" id="ratioField"><span data-i18n="ratio"></span>
@@ -77,13 +92,23 @@
         <option value="1.7778">16 : 9</option><option value="0.75">3 : 4</option><option value="0.6667">2 : 3</option>
       </select>
     </label>
-    <div id="drawTools" hidden>
-      <p class="note" data-i18n="drawHelp"></p>
-      <div class="row">
-        <button type="button" id="drawClose" data-i18n="drawClose"></button>
+    <div id="stencilTools" class="tool" hidden>
+      <p class="note" data-i18n="stencilHelp"></p>
+      <div class="row center">
+        <label class="fileBtn"><input type="file" id="stencilFile" accept="image/*"><span data-i18n="stencilPick"></span></label>
+        <svg id="stencilThumb" viewBox="-0.6 -0.6 1.2 1.2" aria-hidden="true" hidden><path/></svg>
+      </div>
+      <p id="stencilMsg" class="note" role="status"></p>
+    </div>
+    <div id="drawTools" class="tool" hidden>
+      <ol id="drawHow" class="howto"></ol>
+      <div class="row wrap">
+        <button type="button" id="drawClose" class="primary" data-i18n="drawClose"></button>
+        <button type="button" id="drawUndo" data-i18n="drawUndo"></button>
         <button type="button" id="drawReset" data-i18n="drawReset"></button>
       </div>
     </div>
+    <button type="button" id="toPoints" class="quiet" data-i18n="toPoints"></button>
     <div class="readout"><span data-i18n="areaSize"></span><b id="areaSize">–</b></div>
     <p id="tierMsg" class="note"></p>
     <h3 data-i18n="examples"></h3>
@@ -91,65 +116,66 @@
   </section>
 
   <section data-panel="2" hidden>
-    <h2 data-i18n="sizeTitle"></h2>
-    <label class="field"><span data-i18n="width"></span>
-      <div class="slider"><input id="widthMm" type="range" min="60" max="256" step="2" value="180"><output id="widthOut"></output></div>
-    </label>
-    <div class="readout"><span data-i18n="depth"></span><b id="depthOut">–</b></div>
-    <div class="readout"><span data-i18n="scale"></span><b id="scaleOut">–</b></div>
-    <label class="field"><span data-i18n="base"></span>
-      <div class="slider"><input id="baseMm" type="range" min="1.6" max="6" step="0.2" value="2"><output id="baseOut"></output></div>
-    </label>
-    <label class="field"><span data-i18n="zExag"></span>
-      <div class="slider"><input id="zExag" type="range" min="0.5" max="5" step="0.1" value="1.5"><output id="zExagOut"></output></div>
-    </label>
-    <label class="field"><span data-i18n="bScale"></span>
-      <div class="slider"><input id="bScale" type="range" min="0.5" max="3" step="0.1" value="1"><output id="bScaleOut"></output></div>
-    </label>
-    <label class="check"><input id="roofShapes" type="checkbox" checked><span data-i18n="roofShapes"></span></label>
-    <label class="check"><input id="guessRoofs" type="checkbox" checked><span data-i18n="guessRoofs"></span></label>
-    <p class="note" data-i18n="sizeNote"></p>
-  </section>
-
-  <section data-panel="3" hidden>
-    <h2 data-i18n="layersTitle"></h2>
-    <p class="help" data-i18n="layersHelp"></p>
-    <div class="field"><span data-i18n="palette"></span>
-      <div id="presets" class="seg" role="group">
-        <button type="button" data-preset="four" data-i18n="pre_four"></button>
-        <button type="button" data-preset="eight" data-i18n="pre_eight"></button>
-        <button type="button" data-preset="full" data-i18n="pre_full"></button>
-      </div>
-    </div>
-    <div id="layers" class="layers"></div>
-    <div id="filaments" class="filaments"></div>
-  </section>
-
-  <section data-panel="4" hidden>
-    <h2 data-i18n="sceneTitle"></h2>
-    <p class="help" data-i18n="sceneHelp"></p>
-    <div class="field"><span data-i18n="background"></span>
-      <div id="backgrounds" class="seg" role="group">
-        <button type="button" data-bg="mat" data-i18n="bg_mat"></button>
-        <button type="button" data-bg="sky" data-i18n="bg_sky"></button>
-        <button type="button" data-bg="studio" data-i18n="bg_studio"></button>
-      </div>
-    </div>
-    <label class="field"><span data-i18n="sunAz"></span>
-      <div class="slider"><input id="sunAz" type="range" min="0" max="359" step="1" value="285"><output id="sunAzOut"></output></div>
-    </label>
-    <label class="field"><span data-i18n="sunEl"></span>
-      <div class="slider"><input id="sunEl" type="range" min="8" max="85" step="1" value="38"><output id="sunElOut"></output></div>
-    </label>
-    <label class="check"><input id="shadows" type="checkbox" checked><span data-i18n="shadows"></span></label>
-    <button type="button" id="generate"></button>
+    <h2 data-i18n="modelTitle"></h2>
     <div id="error" class="error" hidden><b data-i18n="errorTitle"></b><span id="errorText"></span></div>
     <ul id="warnings" class="warnings"></ul>
+
+    <details class="group" open>
+      <summary><span data-i18n="sizeTitle"></span><em id="sizeSum"></em></summary>
+      <label class="field"><span data-i18n="width"></span>
+        <div class="slider"><input id="widthMm" type="range" min="60" max="256" step="2" value="180"><output id="widthOut"></output></div>
+      </label>
+      <div class="readout"><span data-i18n="depth"></span><b id="depthOut">–</b></div>
+      <div class="readout"><span data-i18n="scale"></span><b id="scaleOut">–</b></div>
+      <label class="field"><span data-i18n="base"></span>
+        <div class="slider"><input id="baseMm" type="range" min="1.6" max="6" step="0.2" value="2"><output id="baseOut"></output></div>
+      </label>
+      <label class="field"><span data-i18n="zExag"></span>
+        <div class="slider"><input id="zExag" type="range" min="0.5" max="5" step="0.1" value="1.5"><output id="zExagOut"></output></div>
+      </label>
+      <label class="field"><span data-i18n="bScale"></span>
+        <div class="slider"><input id="bScale" type="range" min="0.5" max="3" step="0.1" value="1"><output id="bScaleOut"></output></div>
+      </label>
+      <label class="check"><input id="roofShapes" type="checkbox" checked><span data-i18n="roofShapes"></span></label>
+      <label class="check"><input id="guessRoofs" type="checkbox"><span data-i18n="guessRoofs"></span></label>
+      <label class="check"><input id="roofDetails" type="checkbox" checked><span data-i18n="roofDetails"></span></label>
+      <p class="note" data-i18n="sizeNote"></p>
+    </details>
+
+    <details class="group" open>
+      <summary><span data-i18n="layersTitle"></span><em id="layersSum"></em></summary>
+      <p class="note" data-i18n="layersHelp"></p>
+      <div class="field"><span data-i18n="palette"></span>
+        <div id="presets" class="seg" role="group">
+          <button type="button" data-preset="one" data-i18n="pre_one"></button>
+          <button type="button" data-preset="four" data-i18n="pre_four"></button>
+          <button type="button" data-preset="eight" data-i18n="pre_eight"></button>
+          <button type="button" data-preset="full" data-i18n="pre_full"></button>
+        </div>
+      </div>
+      <p id="monoNote" class="note" data-i18n="monoNote" hidden></p>
+      <div id="layers" class="layers"></div>
+      <div id="filaments" class="filaments"></div>
+    </details>
+
+    <details class="group" open>
+      <summary><span data-i18n="lightTitle"></span><em id="lightSum"></em></summary>
+      <p class="note" data-i18n="lightHelp"></p>
+      <label class="field"><span data-i18n="sunAz"></span>
+        <div class="slider"><input id="sunAz" type="range" min="0" max="359" step="1" value="285"><output id="sunAzOut"></output></div>
+      </label>
+      <label class="field"><span data-i18n="sunEl"></span>
+        <div class="slider"><input id="sunEl" type="range" min="8" max="85" step="1" value="38"><output id="sunElOut"></output></div>
+      </label>
+      <label class="check"><input id="shadows" type="checkbox" checked><span data-i18n="shadows"></span></label>
+      <label class="check"><input id="textures" type="checkbox" checked><span data-i18n="textures"></span></label>
+    </details>
+
     <div id="stats" class="stats" hidden></div>
     <details id="logBox"><summary data-i18n="log"></summary><ol id="log" class="log"></ol></details>
   </section>
 
-  <section data-panel="5" hidden>
+  <section data-panel="3" hidden>
     <h2 data-i18n="exportTitle"></h2>
     <p id="exportHelp" class="help" data-i18n="exportHelp"></p>
     <div class="field"><span data-i18n="format"></span>
@@ -176,7 +202,7 @@
 
   <footer class="nav">
     <button type="button" id="prev" data-i18n="back"></button>
-    <button type="button" id="next" class="primary" data-i18n="next"></button>
+    <button type="button" id="next" class="primary"></button>
   </footer>
 </aside>
 
