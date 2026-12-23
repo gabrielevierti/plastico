@@ -127,6 +127,24 @@
       </label>
       <div class="readout"><span data-i18n="depth"></span><b id="depthOut">–</b></div>
       <div class="readout"><span data-i18n="scale"></span><b id="scaleOut">–</b></div>
+      <div class="field"><span data-i18n="printerKind"></span>
+        <div id="printerKind" class="seg" role="group">
+          <button type="button" data-kind="fdm" data-i18n="kind_fdm"></button>
+          <button type="button" data-kind="resin" data-i18n="kind_resin"></button>
+        </div>
+      </div>
+      <div class="pair">
+        <label class="field" id="nozzleField"><span data-i18n="nozzle"></span>
+          <select id="nozzle"><option value="0.2">0,2 mm</option><option value="0.4" selected>0,4 mm</option><option value="0.6">0,6 mm</option></select>
+        </label>
+        <label class="field"><span data-i18n="bed"></span><select id="bed"></select></label>
+      </div>
+      <ul id="advice" class="advice" aria-live="polite"></ul>
+      <label class="field"><span data-i18n="detail"></span>
+        <div class="slider"><input id="detail" type="range" min="-2" max="2" step="1" value="0" list="detailMarks"><output id="detailOut"></output></div>
+        <datalist id="detailMarks"><option value="-2"></option><option value="-1"></option><option value="0"></option><option value="1"></option><option value="2"></option></datalist>
+        <small class="note" id="detailNote"></small>
+      </label>
       <label class="field"><span data-i18n="base"></span>
         <div class="slider"><input id="baseMm" type="range" min="1.6" max="6" step="0.2" value="2"><output id="baseOut"></output></div>
       </label>
@@ -137,9 +155,16 @@
         <div class="slider"><input id="bScale" type="range" min="0.5" max="3" step="0.1" value="1"><output id="bScaleOut"></output></div>
       </label>
       <label class="check"><input id="roofShapes" type="checkbox" checked><span data-i18n="roofShapes"></span></label>
-      <label class="check"><input id="guessRoofs" type="checkbox"><span data-i18n="guessRoofs"></span></label>
+      <label class="check"><input id="guessRoofs" type="checkbox" checked><span data-i18n="guessRoofs"></span></label>
       <label class="check"><input id="roofDetails" type="checkbox" checked><span data-i18n="roofDetails"></span></label>
-      <p class="note" data-i18n="sizeNote"></p>
+      <label class="check"><input id="windows" type="checkbox" checked><span data-i18n="windows"></span></label>
+      <small class="note lock" id="windowsNote" hidden></small>
+      <div class="field"><span data-i18n="waterTop"></span>
+        <div id="waterTop" class="seg" role="group">
+          <button type="button" data-water="flat" data-i18n="water_flat"></button>
+          <button type="button" data-water="waves" data-i18n="water_waves"></button>
+        </div>
+      </div>
     </details>
 
     <details class="group" open>
@@ -172,7 +197,7 @@
     </details>
 
     <div id="stats" class="stats" hidden></div>
-    <details id="logBox"><summary data-i18n="log"></summary><ol id="log" class="log"></ol></details>
+    <details id="logBox"><summary data-i18n="log"></summary><ol id="log" class="log"></ol><button type="button" id="refreshOsm" class="quiet" data-i18n="refreshOsm"></button></details>
   </section>
 
   <section data-panel="3" hidden>

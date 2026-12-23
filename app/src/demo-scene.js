@@ -98,6 +98,18 @@ export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1, tilt
     runs(pts, j === AV ? { highway: 'primary', lanes: '4' } : { highway: 'residential' });
     XS.forEach((x, i) => { if ((i + j) % 2 === 0 && okRoad(x + 15, y) && okRoad(x + 40, y)) node(x + 15, y, { highway: 'crossing' }); });
   });
+  // what stands on the pavements: lamps along the avenue, lights and signs at its junctions, bollards, a bus stop, the underground
+  const av = YS[AV];
+  for (let x = -600; x <= 600; x += 32) if (okRoad(x, av)) { node(x, av + 11.5, { highway: 'street_lamp' }); node(x + 16, av - 11.5, { highway: 'street_lamp' }); }
+  XS.forEach((x, i) => {
+    if (!okRoad(x, av)) return;
+    if (i % 2 === 0) { node(x + 7, av + 10.5, { highway: 'traffic_signals' }); node(x - 7, av - 10.5, { highway: 'traffic_signals' }); }
+    else { node(x + 4.5, av + 13, { highway: 'stop' }); node(x - 4.5, av - 13, { highway: 'give_way' }); }
+    for (let k = 0; k < 4; k++) node(x + 9 + k * 2.2, av + 16, { barrier: 'bollard' });
+  });
+  node(XS[ST] + 30, av + 11, { highway: 'bus_stop', name: 'Viale Demo' });
+  node(XS[ST] + 62, av + 14, { railway: 'subway_entrance', name: 'Demo M1' });
+  node(XS[ST] - 70, av - 14, { railway: 'subway_entrance', name: 'Demo M1' });
   // tram on the avenue, one track each way
   for (const off of [-1.7, 1.7]) way([[-820, YS[AV] + off], [820, YS[AV] + off]], { railway: 'tram' });
   // railway and station along the northern edge

@@ -5,6 +5,7 @@
 import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing } from './geo.js';
 import { parseOsm, stitch, buildingInfo, nearestColor, hash } from './osm.js';
 import { seaPolygons } from './coast.js';
+import { roadMarkings, windowBoxes, boxesSolid, hipRoof, streetFurniture, parkingBays, placeBoats, boatSolids } from './detail.js';
 
 export const DEFAULTS = {
   widthMm: 180,          // print size along the east-west side
@@ -17,40 +18,62 @@ export const DEFAULTS = {
   waterDepthMm: 0.8,
   embedMm: 0.6,          // how deep flat layers sit into the terrain
   rimMm: 1,              // plain terrain left around the edge, so the sides are one clean wall
+  printer: 'fdm',        // 'fdm' or 'resin': resin keeps details half the size of a 0.4 mm nozzle
+  nozzle: 0.4,           // for 'fdm': 0.2, 0.4 or 0.6 mm; the smallest printable sizes follow it
+  detail: 0,             // -2 .. 2: how early details appear (0 = what the scale suggests)
   roofShapes: true,      // pitched roofs where the map describes them
-  guessRoofs: false,     // pitched roofs on ordinary houses when the map says nothing
+  guessRoofs: true,      // pitched roofs on small low houses when the map says nothing
+  waves: false,          // lakes and sea printed with low waves instead of flat
+  windows: true,         // window openings in the walls, at close scales
   roofDetails: true,     // parapets and rooftop volumes on flat roofs, at close scales
   layers: {
-    terrain: { on: true, colors: ['#d8d2c2'] },
+    terrain: { on: true, colors: ['#e0dccf'] },
     urban: { on: true, colors: ['#cbbfb0'], raise: 0.2 },
     green: { on: true, colors: ['#9dbf86', '#5f8f5a'], raise: 0.4 },
     water: { on: true, colors: ['#6fa8c9'], raise: 0 },
     rivers: { on: true, colors: ['#5b96bd'], raise: -0.4 },
     sea: { on: true, colors: ['#4d86ad'], raise: 0 },
     roads: { on: true, colors: ['#4a4c50'], raise: -0.2 },
-    paths: { on: true, colors: ['#c9c5bb'], raise: 0 },
+    paths: { on: true, colors: ['#b9b6ae'], raise: 0.1 },
     markings: { on: true, colors: ['#f0efe9'] },
     rails: { on: true, colors: ['#c5c8cc', '#8a7b68'] },
-    buildings: { on: true, colors: ['#e6d9b8', '#d9ab72', '#b9b6ae'] },
-    roofs: { on: true, colors: ['#b5553a', '#8e9296'] },
+    buildings: { on: true, colors: ['#e6d9b8', '#d9ab72', '#b9b6ae', '#d29a82', '#f0efe9'] },
+    roofs: { on: true, colors: ['#b5553a', '#8e9296', '#63676b'] },
     trees: { on: true, colors: ['#4f7f4a'] },
-    vehicles: { on: false, colors: ['#d9d9d6', '#b33a2e', '#e5b83b'] },
+    vehicles: { on: true, colors: ['#f0efe9', '#c2272d', '#e5b83b'] },
+    furniture: { on: true, colors: ['#4a4c50', '#c2272d'] },
+    boats: { on: true, colors: ['#f0efe9', '#b5553a'] },
   },
 };
 
-export const LAYER_ORDER = ['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'];
-export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 4, roofs: 3, trees: 2, vehicles: 3 };
+export const LAYER_ORDER = ['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture', 'boats'];
+export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 3, trees: 2, vehicles: 3, furniture: 2, boats: 2 };
 
-/** What gets drawn at a given scale (s = printed mm per metre on the ground). */
-export function detailFor(s) {
+export const DETAIL_FACTORS = [0.5, 0.7, 1, 1.45, 2.1];
+/** How much finer than a 0.4 mm nozzle this printer draws (1 = 0.4 mm nozzle, 0.5 = resin or a 0.2 mm nozzle). */
+export function fineness(printer = 'fdm', nozzle = 0.4) {
+  return printer === 'resin' ? 0.5 : Math.max(0.5, Math.min(1.5, (nozzle || 0.4) / 0.4));
+}
+/**
+ * What gets drawn at a given scale (s = printed mm per metre on the ground).
+ * A finer printer shows the same things from a smaller scale; so does a higher detail level.
+ */
+export function detailFor(s, fine = 1, detail = 0) {
+  if (fine === 'resin') fine = 0.5; else if (typeof fine !== 'number') fine = 1;
+  const z = s / fine * DETAIL_FACTORS[Math.max(0, Math.min(4, Math.round(detail) + 2))];
   return {
-    kerbs: s >= 0.2,        // pavements along streets
-    trees: s >= 0.2,
-    twoRails: s >= 0.3,     // each rail on its own (the gauge is widened a little when it must)
-    markings: s >= 0.35,    // lane lines and zebra crossings
-    roofDetails: s >= 0.3,  // parapets and rooftop volumes
-    vehicles: s >= 0.45,
-    roofSteps: s >= 0.08,
+    kerbs: z >= 0.2,        // pavements along streets
+    trees: z >= 0.2,
+    twoRails: z >= 0.3,     // each rail on its own (the gauge is widened a little when it must)
+    markings: z >= 0.33,    // centre lines, stop lines and zebra crossings
+    edgeLines: z >= 0.5,    // the lines along the edges of main roads
+    roofDetails: z >= 0.3,  // parapets, rooftop volumes, chimneys
+    windows: z >= 0.33,     // window openings
+    facade: z >= 0.42,      // cornices, balconies, front doors
+    furniture: z >= 0.42,   // lamp posts, bollards, signs, traffic lights, underground entrances
+    vehicles: z >= 0.45,
+    boats: z >= 0.1,
+    roofSteps: z >= 0.08,
   };
 }
 
@@ -178,7 +201,8 @@ function benchLines(g, lines) {
     pts.push(line[line.length - 1]);
     const raw = pts.map((p) => ref.at(p[0], p[1]));
     const win = Math.max(2, Math.round(6 * half / (cell * 0.5)));
-    const flatR = half + cell * 0.35, R = half + cell * 1.6;
+    // the bank beside the road is a slope, not a wall: wide enough for the grid to draw it without teeth
+    const flatR = half + cell * 0.6, R = flatR + Math.max(cell * 3.5, Math.min(2.4, half * 1.5));
     const span = Math.ceil(R / cell);
     for (let i = 0; i < pts.length; i++) {
       let sum = 0, cnt = 0;
@@ -202,6 +226,7 @@ function benchLines(g, lines) {
   for (let k = 0; k < z0.length; k++) if (wSum[k] > 0) g.z[k] = z0[k] + (zSum[k] / wSum[k] - z0[k]) * wMax[k];
 }
 
+const GREY = new Set(['industrial', 'warehouse', 'commercial', 'retail', 'supermarket', 'office', 'hangar', 'garage', 'garages', 'parking', 'church', 'chapel', 'cathedral', 'train_station', 'service']);
 const PITCHED = new Set(['gabled', 'gambrel', 'half-hipped', 'saltbox', 'hipped', 'pyramidal', 'mansard']);
 
 /**
@@ -220,7 +245,10 @@ export function buildModel(M, input, progress = () => {}) {
   const toXY = (lon, lat) => { const m = proj.toM(lon, lat); return [m[0] * s, m[1] * s]; };
   const L = P.layers;
   const on = (id) => L[id] && L[id].on;
-  const lod = detailFor(s);
+  const fine = fineness(P.printer, P.nozzle), resin = fine < 0.75;
+  P.minFeatureMm *= fine < 1 ? Math.max(0.4, fine * 0.8) : fine;
+  P.minRoadMm *= fine;
+  const lod = detailFor(s, fine, P.detail);
   const pick = (id, ideal) => nearestColor(L[id].colors, ideal);
 
   // ---- terrain ---------------------------------------------------------------
@@ -253,7 +281,7 @@ export function buildModel(M, input, progress = () => {}) {
     if (line.length > 2) line = simplifyLine(smoothLine(line, 2), 0.012);
     // at small scales a stub between two tunnels is only a blot
     if (line.length < 2 || (s < 0.05 && lineLength(line) < 4 * w)) return null;
-    return { ...f, line, w };
+    return { ...f, raw: f.line, line, w };
   };
   const roads = on('roads') || on('paths') ? feats.roads.map((f) => prep(f, printWidth(f.width, f.rank, s, minRoad))).filter(Boolean) : [];
   const rails = on('rails') ? feats.rails.map((f) => prep(f, Math.max((f.kind === 'tram' ? 1.8 : 3.2) * s, 0.01))).filter(Boolean) : [];
@@ -281,12 +309,62 @@ export function buildModel(M, input, progress = () => {}) {
     m.delete();
     return solid;
   };
+  const xsOf = (rings) => M.CrossSection.evenOdd(rings);
+  // ---- still water ------------------------------------------------------------
+  // Every lake is given its level here, and the ground under it is evened out just above
+  // that level. Piers and embankments that follow the ground then lie low over the water,
+  // however roughly the elevation data draws the shore.
+  const deck = Math.max(0.35, Math.min(1, 0.9 * s));
+  for (const f of feats.lakes) {
+    const shore = [];
+    for (const ring of f.rings) for (const p of ring) {
+      if (p[0] >= rect.xmin && p[0] <= rect.xmax && p[1] >= rect.ymin && p[1] <= rect.ymax) shore.push(grid.at(p[0], p[1]));
+    }
+    if (!shore.length) { const p = f.rings[0][0]; shore.push(grid.at(Math.max(rect.xmin, Math.min(rect.xmax, p[0])), Math.max(rect.ymin, Math.min(rect.ymax, p[1])))); }
+    // The surface sits at the low end of its shore: water never stands above the bank.
+    f.level = Math.max(quantile(shore, 0.1) + L.water.raise, P.waterDepthMm + 0.6);
+  }
+  const seaLevel = Math.max(P.baseMm + (0 - eMin) * s * relief + L.sea.raise, P.waterDepthMm + 0.6);
+  let seaRaw = null;
+  if (on('sea') && hasCoast) {
+    const chains = stitch(feats.coast, true);
+    const lines = chains.rings.concat(chains.open).map((g) => g.map((p) => toXY(p.lon, p.lat)));
+    const { sea, islands } = seaPolygons(lines, rect);
+    if (sea.length) {
+      seaRaw = M.CrossSection.nonZero(sea.map((r) => (signedArea(r) < 0 ? r.slice().reverse() : r)));
+      if (islands.length) seaRaw = seaRaw.subtract(M.CrossSection.nonZero(islands));
+    }
+  }
+  {
+    const beds = on('water') ? feats.lakes.filter((f) => !f.basin).map((f) => ({ xs: xsOf(f.rings), level: f.level })) : [];
+    if (seaRaw) beds.push({ xs: seaRaw, level: seaLevel });
+    for (const { xs, level } of beds) {
+      if (xs.isEmpty() || xs.area() < 6) continue;
+      const bb = xs.bounds(), R = Math.max(2, Math.min(10, Math.round(14 * s / Math.min(grid.dx, grid.dy))));
+      const i0 = Math.max(0, Math.floor((bb.min[0] - grid.x0) / grid.dx) - R), i1 = Math.min(nx - 1, Math.ceil((bb.max[0] - grid.x0) / grid.dx) + R);
+      const j0 = Math.max(0, Math.floor((bb.min[1] - grid.y0) / grid.dy) - R), j1 = Math.min(ny - 1, Math.ceil((bb.max[1] - grid.y0) / grid.dy) + R);
+      if (i1 <= i0 || j1 <= j0) continue;
+      const w = i1 - i0 + 1, h = j1 - j0 + 1, pts = [];
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) pts.push([grid.x0 + i * grid.dx, grid.y0 + j * grid.dy]);
+      const wet = xs.windingNumber(pts).map((v) => v !== 0);
+      // distance from the water, in cells (two sweeps are close enough)
+      const d = Float32Array.from(wet, (v) => (v ? 0 : 1e6));
+      const relax = (k, q, c) => { if (d[q] + c < d[k]) d[k] = d[q] + c; };
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; if (i) relax(k, k - 1, 1); if (j) { relax(k, k - w, 1); if (i) relax(k, k - w - 1, 1.414); if (i < w - 1) relax(k, k - w + 1, 1.414); } }
+      for (let j = h - 1; j >= 0; j--) for (let i = w - 1; i >= 0; i--) { const k = j * w + i; if (i < w - 1) relax(k, k + 1, 1); if (j < h - 1) { relax(k, k + w, 1); if (i) relax(k, k + w - 1, 1.414); if (i < w - 1) relax(k, k + w + 1, 1.414); } }
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+        const t = d[j * w + i] / (R + 1);
+        if (t >= 1) continue;
+        const g = (j + j0) * nx + i + i0, m = t * t * (3 - 2 * t);
+        grid.z[g] = t === 0 ? level + deck : grid.z[g] > level ? level + deck + (grid.z[g] - level - deck) * m : grid.z[g];
+      }
+    }
+  }
   // Simplified once, before any boolean, so that every layer is cut from the same surface.
   let T0 = gridSolid(M, grid);
   if (shaped) T0 = T0.intersect(prism(frame, -1, zSky));
   T0 = bake(T0.simplify(0.01));
 
-  const xsOf = (rings) => M.CrossSection.evenOdd(rings);
   const unionAreas = (list) => {
     const polys = [];
     for (const f of list) for (const p of xsOf(f.rings).toPolygons()) polys.push(p);
@@ -306,13 +384,14 @@ export function buildModel(M, input, progress = () => {}) {
     return xs;
   };
   /** Drops slivers no nozzle can lay down, keeps corners sharp. */
-  const tidy = (xs, r = 0.18) => (xs ? xs.offset(-r, 'Miter').offset(r, 'Miter') : null);
+  const tidy = (xs, r = 0.18 * fine) => (xs ? xs.offset(-r, 'Miter').offset(r, 'Miter') : null);
   const inside = (xs, pts) => (xs && pts.length ? xs.windingNumber(pts).map((w) => w !== 0) : pts.map(() => false));
 
   // ---- 2D footprints, highest priority first ---------------------------------
   progress('footprints');
   let bXS = null;                                  // everything buildings stand on
   const buildings = [];
+  let tooSmall = 0;                                // footprints no printer of this kind can make
   const names = [];
   if (on('buildings')) {
     const parts = feats.parts;
@@ -345,10 +424,29 @@ export function buildModel(M, input, progress = () => {}) {
     // Walls and wings too thin to print are thickened when they are long enough
     // to matter (a castle wall), and dropped when they are specks (a shed).
     const r = P.minFeatureMm / 2, solid = [], thin = [];
-    for (const b of outlines.concat(parts)) {
-      const xs = xsOf(b.rings);
-      const a = xs.area();
+    const every = outlines.concat(parts);
+    // A building the edge of the model cuts through keeps the part inside, unless that part is
+    // only a slice: a lone strip of wall standing at the edge is worse than no building.
+    const corners = [], owner = [];
+    every.forEach((b, i) => { for (const ring of b.rings) for (const p of ring) { corners.push(p); owner.push(i); } });
+    const outside = new Set();
+    inside(inner, corners).forEach((v, k) => { if (!v) outside.add(owner[k]); });
+    for (let bi = 0; bi < every.length; bi++) {
+      const b = every[bi];
+      let xs = xsOf(b.rings);
+      let a = xs.area();
       if (!(a > 0.02)) continue;
+      if (outside.has(bi)) {
+        const cut = xs.intersect(inner), ac = cut.area();
+        if (!(ac > 0.02)) continue;
+        if (ac < a * 0.999) {
+          const deep = Math.max(1.2, 3 * s);
+          if (ac < a * 0.4 || cut.offset(-deep / 2, 'Miter').isEmpty()) continue;
+          const rings = cut.toPolygons().sort((p, q) => Math.abs(signedArea(q)) - Math.abs(signedArea(p)));
+          b.rings = rings; b.cut = true;
+          xs = cut; a = ac;
+        }
+      }
       if (b.tags.name) names.push({ name: b.tags.name, ring: b.rings[0], kind: 'building' });
       b.xs = xs;
       const core = xs.offset(-r, 'Miter').offset(r, 'Miter');
@@ -357,7 +455,7 @@ export function buildModel(M, input, progress = () => {}) {
       if (a >= 0.5 && Math.max(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) >= 2.5) {
         b.xs = xs.offset(0.28, 'Miter');
         thin.push(b); buildings.push(b);
-      }
+      } else tooSmall++;
     }
     const polys = [];
     for (const b of solid) for (const p of b.xs.toPolygons()) polys.push(p);
@@ -371,7 +469,7 @@ export function buildModel(M, input, progress = () => {}) {
   // tracks: two rails where they fit, otherwise one line; railways also get their ballast
   let railXS = null, bedXS = null, tramRailXS = null;
   if (rails.length) {
-    const gauge = Math.max(1.435 * s, 1.0), rw = Math.max(0.12 * s, 0.42);
+    const gauge = Math.max(1.435 * s, 1.0 * fine), rw = Math.max(0.12 * s, 0.42 * fine);
     const pair = (list) => {
       const polys = [];
       for (const f of list) { strokePolys(offsetLine(f.line, gauge / 2), rw / 2, polys); strokePolys(offsetLine(f.line, -gauge / 2), rw / 2, polys); }
@@ -400,56 +498,27 @@ export function buildModel(M, input, progress = () => {}) {
     }
   }
 
-  // lane lines and zebra crossings, flush with the asphalt
+  // centre lines, lane lines, stop lines and zebra crossings, flush with the asphalt
   let markXS = null;
+  const roadFull = roadXS;
   if (on('markings') && lod.markings && roadXS) {
-    const polys = [], lw = Math.max(0.15 * s, 0.42);
-    const dashL = Math.max(3 * s, 1.3), gapL = Math.max(4.5 * s, 1.3);
-    const dash = (a, b, half) => {
-      const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
-      if (l < 1e-6) return;
-      const px = -dy / l * half, py = dx / l * half;
-      polys.push([[a[0] - px, a[1] - py], [b[0] - px, b[1] - py], [b[0] + px, b[1] + py], [a[0] + px, a[1] + py]]);
-    };
-    const at = new Map();
-    const nk = (p) => Math.round(p[0] * 20) + ':' + Math.round(p[1] * 20);
-    for (const r of feats.roads) r.line.forEach((p, i) => { if (!at.has(nk(p))) at.set(nk(p), { r, i }); });
-    for (const r of roads) {
-      if (r.oneway || r.width < 5.5 || !['primary', 'secondary', 'tertiary', 'residential', 'unclassified', 'trunk'].includes(r.cls)) continue;
-      // dashed centre line
-      let carry = gapL, draw = false;
-      for (let i = 0; i + 1 < r.line.length; i++) {
-        const a = r.line[i], b = r.line[i + 1], l = Math.hypot(b[0] - a[0], b[1] - a[1]);
-        if (l < 1e-6) continue;
-        for (let pos = 0; pos < l - 1e-9;) {
-          const step = Math.min(carry, l - pos);
-          if (draw) dash([a[0] + (b[0] - a[0]) * pos / l, a[1] + (b[1] - a[1]) * pos / l], [a[0] + (b[0] - a[0]) * (pos + step) / l, a[1] + (b[1] - a[1]) * (pos + step) / l], lw / 2);
-          pos += step; carry -= step;
-          if (carry <= 1e-9) { draw = !draw; carry = draw ? dashL : gapL; }
-        }
-      }
-    }
-    for (const c of feats.crossings) {
-      const hit = at.get(nk(c.p));
-      if (!hit) continue;
-      const { r, i } = hit;
-      const a = r.line[Math.max(0, i - 1)], b = r.line[Math.min(r.line.length - 1, i + 1)];
-      const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy);
-      if (l < 1e-6) continue;
-      const ux = dx / l, uy = dy / l, wmm = Math.max(r.width * s, minRoad);
-      const sw = Math.max(0.5 * s, 0.45), len = Math.max(3 * s, 1.6) / 2;
-      const n = Math.max(2, Math.floor((wmm - sw) / (2 * sw)));
-      for (let k = 0; k < n; k++) {
-        const off = (k - (n - 1) / 2) * 2 * sw;
-        const cx = c.p[0] - uy * off, cy = c.p[1] + ux * off;
-        dash([cx - ux * len, cy - uy * len], [cx + ux * len, cy + uy * len], sw / 2);
-      }
-    }
-    if (polys.length) {
-      markXS = M.CrossSection.nonZero(polys).intersect(roadXS.offset(-0.3, 'Miter'));
-      if (empty(markXS)) markXS = null; else roadXS = roadXS.subtract(markXS);
+    const lw = Math.max(0.15 * s, 0.42 * fine);
+    const marks = roadMarkings({ roads, crossings: feats.crossings, s, lw, edges: lod.edgeLines });
+    let xs = marks.lines.length ? M.CrossSection.nonZero(marks.lines) : null;
+    if (xs && marks.clear.length) xs = xs.subtract(M.CrossSection.nonZero(marks.clear));
+    for (const lot of s >= 0.12 ? feats.parkings : []) { const box = orientedBox(lot.rings[0]); if (box) marks.blocks.push(...parkingBays(box, s, lw)); }
+    if (marks.blocks.length) xs = join(xs, M.CrossSection.nonZero(marks.blocks));
+    if (xs) {
+      markXS = xs.intersect(roadXS.offset(-Math.max(0.2 * fine, 0.12), 'Miter'));
+      // a dash cut short by a kerb or a junction is a crumb: drop what is smaller than a proper dash
+      const keep = markXS.decompose().filter((c) => c.area() >= lw * lw * 1.6);
+      markXS = keep.length ? M.CrossSection.nonZero(keep.flatMap((c) => c.toPolygons())) : null;
+      if (empty(markXS)) markXS = null;
     }
   }
+  // With the same colour as the road (one filament, or a model to paint) the markings are engraved instead.
+  const engrave = !!markXS && L.markings.colors[0].toLowerCase() === L.roads.colors[0].toLowerCase();
+  if (markXS && !engrave) roadXS = roadXS.subtract(markXS);
 
   let pathXS = null;
   if (on('paths')) {
@@ -470,16 +539,7 @@ export function buildModel(M, input, progress = () => {}) {
   }
 
   let seaXS = null;
-  if (on('sea') && hasCoast) {
-    const chains = stitch(feats.coast, true);
-    const lines = chains.rings.concat(chains.open).map((g) => g.map((p) => toXY(p.lon, p.lat)));
-    const { sea, islands } = seaPolygons(lines, rect);
-    if (sea.length) {
-      seaXS = M.CrossSection.nonZero(sea.map((r) => (signedArea(r) < 0 ? r.slice().reverse() : r)));
-      if (islands.length) seaXS = seaXS.subtract(M.CrossSection.nonZero(islands));
-      seaXS = minus(clip(seaXS), bXS, tracksXS, roadXS, markXS, pathXS);
-    }
-  }
+  if (seaRaw) seaXS = minus(clip(seaRaw), bXS, tracksXS, roadXS, markXS, pathXS);
 
   const lakes = [];
   let lakeXS = null;
@@ -489,20 +549,14 @@ export function buildModel(M, input, progress = () => {}) {
     if (s >= 0.2) for (const f of feats.fountains) {
       const rr = 2.6 * s, ring = [];
       for (let k = 0; k < 16; k++) ring.push([f.p[0] + Math.cos(k / 16 * 2 * Math.PI) * rr, f.p[1] + Math.sin(k / 16 * 2 * Math.PI) * rr]);
-      lakeFeats.push({ rings: [ring], basin: true, name: f.name });
+      lakeFeats.push({ rings: [ring], basin: true, name: f.name, level: Math.max(grid.at(f.p[0], f.p[1]) + L.water.raise, P.waterDepthMm + 0.6) });
     }
     for (const f of lakeFeats) {
       if (f.name) names.push({ name: f.name, ring: f.rings[0], kind: 'water' });
       const xs = minus(clip(xsOf(f.rings)), bXS, tracksXS, roadXS, markXS, f.basin ? null : pathXS, seaXS);
       if (empty(xs)) continue;
-      const shore = [];
-      for (const ring of f.rings) for (const p of ring) {
-        if (p[0] >= rect.xmin && p[0] <= rect.xmax && p[1] >= rect.ymin && p[1] <= rect.ymax) shore.push(grid.at(p[0], p[1]));
-      }
-      if (!shore.length) { const b = xs.bounds(); shore.push(grid.at((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2)); }
-      // The surface sits at the low end of its shore: water never stands above the bank.
-      const level = Math.max(quantile(shore, 0.1) + L.water.raise, P.waterDepthMm + 0.6);
-      lakes.push({ xs, level });
+      const level = f.level;
+      lakes.push({ xs, level, still: !!f.basin });
       lakeXS = join(lakeXS, xs);
     }
     if (pathXS && lakeXS) pathXS = pathXS.subtract(lakeXS);
@@ -552,12 +606,27 @@ export function buildModel(M, input, progress = () => {}) {
     solids[key] = solids[key] ? solids[key].add(slab) : slab;
     cuts.push(column.subtract(below));
   };
+  /** A block whose top is a low swell, never higher than 50 mm: crests touch the still-water level. */
+  let swellBlock = null;
+  const swell = () => {
+    if (swellBlock) return swellBlock;
+    const n = Math.min(320, Math.ceil(W / 0.65)), m = Math.min(320, Math.ceil(H / 0.65)), z = new Float32Array(n * m);
+    const amp = Math.min(0.2, P.waterDepthMm / 3);
+    for (let j = 0; j < m; j++) for (let i = 0; i < n; i++) {
+      const x = -W / 2 + i * W / (n - 1), y = -H / 2 + j * H / (m - 1);
+      const v = Math.sin(x * 1.1 + y * 0.5 + 0.8 * Math.sin(y * 0.23)) * 0.6 + Math.sin(x * 0.45 - y * 1.25 + 0.9 * Math.sin(x * 0.19)) * 0.4;
+      z[j * n + i] = 50 - amp * (1 - v);
+    }
+    swellBlock = gridSolid(M, new HeightGrid(n, m, -W / 2, -H / 2, W / (n - 1), H / (m - 1), z));
+    return swellBlock;
+  };
   /** Flat water bodies, each at its own level. */
   const flat = (key, bodies) => {
     if (!bodies.length) return;
     const d = P.waterDepthMm;
     const deep = M.Manifold.union(bodies.map((b) => prism(b.xs, 0, b.level - d))).subtract(T0);
-    const skin = M.Manifold.union(bodies.map((b) => prism(b.xs, b.level - d, b.level)));
+    const skin = M.Manifold.union(bodies.map((b) => (P.waves && !b.still && b.xs.area() > 25
+      ? prism(b.xs, b.level - d, b.level + 1).intersect(swell().translate(0, 0, b.level - 50)) : prism(b.xs, b.level - d, b.level))));
     solids[key] = bake(deep.add(skin));
     cuts.push(M.Manifold.union(bodies.map((b) => prism(b.xs, b.level - d, zSky))));
   };
@@ -569,7 +638,9 @@ export function buildModel(M, input, progress = () => {}) {
   drape('rivers#0', riverXS, L.rivers.raise);
   progress('roads');
   drape('roads#0', roadXS, L.roads.raise);
-  drape('markings#0', markXS, L.roads.raise);
+  if (engrave) {
+    if (solids['roads#0']) solids['roads#0'] = bake(solids['roads#0'].subtract(prism(markXS, 0, zSky).subtract(T(L.roads.raise - (resin ? 0.15 : 0.25)))));
+  } else drape('markings#0', markXS, L.roads.raise);
   drape('paths#0', pathXS, L.paths.raise);
   const ballast = L.rails.colors.length > 1 ? 'rails#1' : 'rails#0';
   drape(ballast, bedXS, 0.2);
@@ -578,12 +649,13 @@ export function buildModel(M, input, progress = () => {}) {
   progress('water');
   flat('water#0', lakes);
   if (!empty(seaXS)) {
-    const seaLevel = Math.max(P.baseMm + (0 - eMin) * s * relief + L.sea.raise, P.waterDepthMm + 0.6);
     flat('sea#0', [{ xs: seaXS, level: seaLevel }]);
   }
 
   // ---- buildings ---------------------------------------------------------------
-  const stats = { buildings: 0, roofs: 0, trees: 0, vehicles: 0 };
+  const stats = { buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0 };
+  const glassIds = new Set();
+  let proudAll = null;               // balconies and cornices: on a slope they can reach into a bank beside the wall
   let buildingsAll = null;
   if (bXS) {
     progress('buildings');
@@ -594,6 +666,12 @@ export function buildModel(M, input, progress = () => {}) {
     const hScale = s * P.buildingScale;
     const many = buildings.length > 3000;
     const details = P.roofDetails && lod.roofDetails && roofsOn;
+    const openings = L.buildings.colors.map(() => []);
+    const relief = L.buildings.colors.map(() => []);      // what stands proud of the walls: cornices, balconies
+    const facade = P.windows && lod.facade;
+    let nOpen = 0;
+    const windowsOn = P.windows && lod.windows;
+    const minWin = resin ? 0.28 : 0.5 * Math.min(1, fine);
     for (const b of buildings) {
       const xs = b.xs;
       const ring = b.rings[0];
@@ -602,12 +680,13 @@ export function buildModel(M, input, progress = () => {}) {
       let gMin = Infinity, gMax = -Infinity, gSum = 0;
       for (const p of ring) { const g = grid.at(p[0], p[1]); gSum += g; if (g < gMin) gMin = g; if (g > gMax) gMax = g; }
       const ground = gSum / ring.length;
-      const info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes);
+      const info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes, xs.area() / (s * s));
       // On a slope a building must still stand clear of the ground on its uphill side.
       const top = Math.max(ground + info.h * hScale, gMax + 0.55 * info.h * hScale);
       if (top - ground < 0.3) continue;
       const bottom = info.min > 0 ? ground + info.min * hScale : Math.max(0.2, gMin - P.embedMm);
-      const wallList = walls[pick('buildings', info.wall)];
+      const wallK = pick('buildings', info.wall);
+      const wallList = walls[wallK];
       const roofList = roofsOn ? tops[pick('roofs', info.roofColor)] : wallList;
       let wallTop = top;
       let shapedRoof = false;
@@ -627,17 +706,20 @@ export function buildModel(M, input, progress = () => {}) {
                 if (!roof.isEmpty()) { roofList.push(roof); wallTop = top - rh; shapedRoof = true; }
               }
             } else if (PITCHED.has(info.shape)) {
-              // Any outline, courtyards included: thin inset slabs, at most one print layer each.
-              const n = Math.max(2, Math.min(many ? 5 : 12, Math.round(rh / 0.1)));
-              const run = rh / 0.62;               // about 32 degrees
-              let made = 0;
-              for (let k = 0; k < n; k++) {
-                const lvl = xs.offset(-(k + 0.5) * run / n, 'Miter', 2);
-                if (lvl.isEmpty() || lvl.area() < 0.03) break;
-                roofList.push(prism(lvl, top - rh + k * rh / n, top - rh + (k + 1) * rh / n));
-                made++;
+              // Any outline, courtyards included: the outline shrinks as it rises, with sloping faces between the levels.
+              const run = Math.max(rh / 0.62, box.b * 0.96);      // about 32 degrees, flatter on wide buildings so the ridge still forms
+              const pieces = hipRoof(M, xs, top - rh, rh, run, many ? 3 : 5);
+              if (pieces.length) { roofList.push(...pieces); wallTop = Math.fround(top - rh); shapedRoof = true; }
+            }
+            // a chimney, where one can be printed
+            if (shapedRoof && details && info.type !== 'church' && info.type !== 'chapel' && hash(b.id * 7 + 3) < 0.7) {
+              const cw = Math.max(0.7 * s, resin ? 0.4 : 0.8), c0 = centroid(ring);
+              const cx = c0[0] + box.u[0] * box.a * (hash(b.id * 3 + 1) - 0.5) * 0.9 + box.v[0] * box.b * 0.3;
+              const cy = c0[1] + box.u[1] * box.a * (hash(b.id * 3 + 1) - 0.5) * 0.9 + box.v[1] * box.b * 0.3;
+              if (inside(xs.offset(-cw, 'Miter'), [[cx, cy]])[0]) {
+                roofList.push(M.Manifold.cube([cw, cw, rh * 0.75 + Math.max(0.9 * hScale, 0.5)], true).rotate(0, 0, Math.atan2(box.u[1], box.u[0]) * 180 / Math.PI)
+                  .translate(cx, cy, top - rh * 0.625 + Math.max(0.9 * hScale, 0.5) / 2));
               }
-              if (made) { wallTop = top - rh; shapedRoof = true; }
             }
           }
         }
@@ -651,10 +733,10 @@ export function buildModel(M, input, progress = () => {}) {
           wallList.push(prism(xs.subtract(deck), top - 0.6, top));
           wallTop = top - 0.6;
           const db = deck.bounds(), areaM2 = xs.area() / (s * s);
-          const want = areaM2 > 1500 ? 3 : areaM2 > 500 ? 2 : areaM2 > 180 ? 1 : 0;
+          const want = areaM2 > 1500 ? 6 : areaM2 > 700 ? 4 : areaM2 > 300 ? 3 : areaM2 > 120 ? 2 : areaM2 > 60 ? 1 : 0;
           if (want) {
             const cand = [];
-            for (let k = 0; k < 14; k++) cand.push([db.min[0] + (0.15 + 0.7 * hash(b.id * 13 + k * 7)) * (db.max[0] - db.min[0]), db.min[1] + (0.15 + 0.7 * hash(b.id * 29 + k * 11)) * (db.max[1] - db.min[1])]);
+            for (let k = 0; k < 22; k++) cand.push([db.min[0] + (0.15 + 0.7 * hash(b.id * 13 + k * 7)) * (db.max[0] - db.min[0]), db.min[1] + (0.15 + 0.7 * hash(b.id * 29 + k * 11)) * (db.max[1] - db.min[1])]);
             const safe = deck.offset(-Math.max(2.2 * s, 0.7), 'Miter');
             const ok = safe.isEmpty() ? [] : inside(safe, cand);
             const box = orientedBox(ring);
@@ -662,7 +744,11 @@ export function buildModel(M, input, progress = () => {}) {
             let put = 0;
             cand.forEach((c, k) => {
               if (!ok[k] || put >= want) return;
-              const bw = Math.max((2.6 + 2 * hash(b.id + k)) * s, 0.9), bd = Math.max(2.4 * s, 0.9), bh = Math.max(2.6 * hScale, 0.6);
+              // the first is the stair or lift head; the others are the smaller things a roof collects
+              const big = put === 0, q = hash(b.id * 5 + k * 3);
+              const bw = big ? Math.max((2.6 + 2 * hash(b.id + k)) * s, 0.9 * fine) : Math.max((1 + 2.4 * q) * s, 0.7 * fine);
+              const bd = big ? Math.max(2.4 * s, 0.9 * fine) : Math.max((0.9 + 1.2 * (1 - q)) * s, 0.7 * fine);
+              const bh = big ? Math.max(2.6 * hScale, 0.6) : Math.max((0.7 + 1.1 * q) * hScale, 0.4);
               roofList.push(M.Manifold.cube([bw, bd, bh + 0.2], true).rotate(0, 0, ang).translate(c[0], c[1], top - 0.3 + bh / 2));
               put++;
             });
@@ -673,22 +759,66 @@ export function buildModel(M, input, progress = () => {}) {
         }
       }
       if (wallTop - bottom > 0.01) wallList.push(prism(xs, bottom, wallTop));
+      // Windows: in rows by storey, counted from the ground on the uphill side, only where the wall is in the open.
+      // a cornice under the roof line: the edge every real building has
+      if (facade && !b.cut && top - bottom > 2.2 && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > 2.5) {
+        const out = Math.max(0.3 * s, 0.22 * fine), ch = Math.max(0.45 * hScale, 0.3 * fine);
+        const zc = shapedRoof ? wallTop : top - 0.6;
+        const band = xs.offset(out, 'Miter', 2).subtract(xs.offset(-0.05, 'Miter'));
+        relief[wallK].push(prism(band, zc - ch, zc));
+        // and a string course over the ground floor, on taller buildings
+        const z1f = gMax + 3.6 * hScale;
+        if (!(info.min > 0) && info.h >= 9 && z1f < zc - 3 * hScale && info.seed < 0.75) relief[wallK].push(prism(band, z1f - ch * 0.7, z1f));
+      }
+      if (windowsOn && nOpen < 26000) {
+        const z0 = info.min > 0 ? bottom : Math.max(gMax, bottom) + 0.05, z1 = wallTop - (shapedRoof ? 0.05 : 0.1);
+        const ww = Math.max(1.15 * s, minWin), wd = Math.max(resin ? 0.16 : 0.26, Math.min(0.5, 0.3 * s));
+        if (z1 - z0 >= minWin * 2 && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > wd * 5) {
+          const made = windowBoxes(xs.toPolygons(), z0, z1, {
+            storey: 3.1 * hScale, width: ww, height: Math.max(1.6 * hScale, minWin * 1.15), depth: wd,
+            pitch: Math.max((2.5 + 0.9 * info.seed) * s, ww * 2.1), margin: Math.max(0.9 * s, wd * 2.2, 0.35),
+            balconies: facade && info.seed > 0.4 && !GREY.has(info.type) ? { phase: info.seed > 0.7 ? 0 : 1, out: Math.max(1.0 * s, 0.45 * fine), rail: Math.max(1.0 * hScale, 0.4 * fine) } : null,
+            door: facade,
+          }, (pts) => { const free = inside(bXS, pts), within = inside(inner, pts); return pts.map((_, k) => !free[k] && within[k]); });
+          for (const w of made.cut) openings[wallK].push(w);
+          if (made.add.length) relief[wallK].push(boxesSolid(M, made.add));
+          nOpen += made.cut.length;
+        }
+      }
       // Ground inside the footprint goes too, or a slope would poke through the roof.
       if (!(info.min > 0)) clear.push(prism(xs, bottom, zSky));
       if (shapedRoof) stats.roofs++;
       stats.buildings++;
     }
-    const mask = prism(bXS, 0, zSky);
+    const mask = prism(bXS, 0, zSky), edgeMask = prism(inner, 0, zSky);
+    // every opening in one solid; its faces keep their mark, so the preview can show them as glass
+    const cutters = openings.map((list) => {
+      if (!list.length) return null;
+      const c = boxesSolid(M, list).asOriginal();
+      glassIds.add(c.originalID());
+      return c;
+    });
+    if (nOpen >= 26000) warnings.push('windowsCapped');
+    stats.windows = nOpen;
     const groups = walls.map((list, k) => ['buildings#' + k, list]);
     if (tops) tops.forEach((list, k) => groups.push(['roofs#' + k, list]));
     for (const [key, list] of groups) {
       if (!list.length) continue;
       let m = M.Manifold.union(list).intersect(mask);
+      const proud = key.startsWith('buildings#') ? relief[Number(key.split('#')[1])] : null;
+      if (proud && proud.length) {
+        const out = bake(M.Manifold.union(proud).intersect(edgeMask));
+        m = m.add(out);
+        proudAll = proudAll ? proudAll.add(out) : out;
+      }
       if (buildingsAll) m = m.subtract(buildingsAll);   // overlapping outlines in the data
       m = bake(m);
       if (m.isEmpty()) continue;
-      solids[key] = m;
-      buildingsAll = buildingsAll ? bake(buildingsAll.add(m)) : m;
+      // the ground is cut by the plain walls: the window openings are no business of the terrain
+      const plain = m;
+      const cutter = key.startsWith('buildings#') ? cutters[Number(key.split('#')[1])] : null;
+      solids[key] = cutter ? plain.subtract(cutter) : plain;
+      buildingsAll = buildingsAll ? bake(buildingsAll.add(plain)) : plain;
     }
     if (buildingsAll) {
       cuts.push(buildingsAll);
@@ -734,13 +864,19 @@ export function buildModel(M, input, progress = () => {}) {
     if (keep.length > 5000) keep = keep.sort((a, b) => a.seed - b.seed).slice(0, 5000);
     const groups = L.trees.colors.map(() => []);
     const ball = M.Manifold.sphere(1, 8), cone = M.Manifold.cylinder(1, 1, 0.08, 8);
+    // close up a tree is a trunk and an uneven crown of three masses, in three variants
+    const crown = M.Manifold.sphere(1, 12);
+    const lobed = lod.facade && keep.length < 1200 ? [[0.42, 0.1, 1.5, -0.35, 0.3, 1.25], [0.3, -0.35, 1.45, -0.4, 0, 1.6], [0.1, 0.45, 1.3, -0.2, -0.4, 1.55]].map((q) => bake(
+      crown.scale([0.78, 0.78, 0.82]).translate(0, 0, 1.15).add(crown.scale(0.58).translate(q[0], q[1], q[2])).add(crown.scale(0.55).translate(q[3], q[4], q[5]))
+        .add(M.Manifold.cylinder(1, 0.3, 0.24, 8).translate(0, 0, -0.3)))) : null;
     for (const t of keep) {
       const r = Math.max((2.3 + 1.9 * t.seed) * s, 0.55);
       const g = grid.at(t.p[0], t.p[1]);
       const k = L.trees.colors.length > 1 && (t.conifer || t.wood) ? 1 : 0;
       groups[k].push(t.conifer
         ? cone.scale([r * 0.8, r * 0.8, r * 3]).translate(t.p[0], t.p[1], g - 0.3)
-        : ball.scale([r, r, r * 1.15]).translate(t.p[0], t.p[1], g + r * 0.72));
+        : lobed ? lobed[Math.floor(t.seed * 97) % 3].scale([r, r, r]).rotate(0, 0, t.seed * 360).translate(t.p[0], t.p[1], g)
+          : ball.scale([r, r, r * 1.15]).translate(t.p[0], t.p[1], g + r * 0.72));
     }
     const mask = prism(inner, 0, zSky);
     groups.forEach((list, k) => {
@@ -765,7 +901,9 @@ export function buildModel(M, input, progress = () => {}) {
         [-1.1, -0.72, 1.5], [0.5, -0.72, 1.5], [0.5, 0.72, 1.5], [-1.1, 0.72, 1.5]]));
     const tram = M.Manifold.hull([[-13, -1.2, 0], [13, -1.2, 0], [13, 1.2, 0], [-13, 1.2, 0],
       [-12.4, -1.2, 3.2], [12.4, -1.2, 3.2], [12.4, 1.2, 3.2], [-12.4, 1.2, 3.2]]);
-    const CAR_COLORS = ['#d9d9d6', '#2f3237', '#b33a2e', '#f0efe9', '#3d5f8f', '#8b8f94'];
+    const bus = M.Manifold.hull([[-6, -1.25, 0], [6, -1.25, 0], [6, 1.25, 0], [-6, 1.25, 0], [-5.9, -1.2, 3], [5.8, -1.2, 3], [5.8, 1.2, 3], [-5.9, 1.2, 3]])
+      .add(M.Manifold.cube([3, 1.5, 0.5], true).translate(-2, 0, 3.1));
+    const CAR_COLORS = ['#f0efe9', '#f0efe9', '#f0efe9', '#f0efe9', '#d9d9d6', '#c2272d', '#c2272d', '#e5b83b'];
     const spots = [];
     // nodes shared by several ways are junctions: nobody parks there
     const nodeUse = new Map();
@@ -805,6 +943,15 @@ export function buildModel(M, input, progress = () => {}) {
         }
       }
     }
+    // buses: in the driving lane of the main roads, now and then
+    for (const r of feats.roads) {
+      if (!['tertiary', 'secondary', 'primary'].includes(r.cls) || r.width < 7) continue;
+      for (const sgn of r.oneway ? [1] : [1, -1]) {
+        walk(offsetLine(r.line, -sgn * r.width / 4 * s), 260 * s, (40 + 180 * hash(r.id * 3 + sgn)) * s, (p, ang, n, l) => {
+          if (l >= 14 * s && !nearJunction(p)) spots.push({ p, ang: ang + (sgn < 0 ? Math.PI : 0), h: hash(r.id * 7 + n), kind: 'bus' });
+        });
+      }
+    }
     for (const lot of feats.parkings) {
       const box = orientedBox(lot.rings[0]);
       if (!box) continue;
@@ -828,12 +975,16 @@ export function buildModel(M, input, progress = () => {}) {
     const pp = spots.map((v) => v.p);
     const inRoad = inside(join(join(roadXS, markXS), tracksXS), pp), inB = inside(bXS, pp), inF = inside(inner.offset(-3 * s, 'Miter'), pp);
     let keep = spots.filter((v, i) => inRoad[i] && !inB[i] && inF[i]);
+    // nobody drives through a bus: smaller things near a big one give way
+    const big = keep.filter((v) => v.kind !== 'car');
+    keep = keep.filter((v) => (v.kind === 'car' ? big.every((q) => Math.hypot(q.p[0] - v.p[0], q.p[1] - v.p[1]) > (q.kind === 'tram' ? 16 : 9.5) * s)
+      : v.kind === 'tram' || big.every((q) => q === v || (q.kind === 'bus' && q.h >= v.h) || Math.hypot(q.p[0] - v.p[0], q.p[1] - v.p[1]) > 20 * s)));
     if (keep.length > 1500) keep = keep.sort((a, b) => a.h - b.h).slice(0, 1500);
     const groups = L.vehicles.colors.map(() => []);
     for (const v of keep) {
       const g = grid.at(v.p[0], v.p[1]) + L.roads.raise - 0.15;
-      const body = (v.kind === 'tram' ? tram : car).scale(vs).rotate(0, 0, v.ang * 180 / Math.PI).translate(v.p[0], v.p[1], g);
-      const ideal = v.kind === 'tram' ? '#e5b83b' : CAR_COLORS[Math.floor(v.h * 97) % CAR_COLORS.length];
+      const body = (v.kind === 'tram' ? tram : v.kind === 'bus' ? bus : car).scale(vs).rotate(0, 0, v.ang * 180 / Math.PI).translate(v.p[0], v.p[1], g);
+      const ideal = v.kind === 'tram' ? '#e5b83b' : v.kind === 'bus' ? '#c2272d' : CAR_COLORS[Math.floor(v.h * 9973) % CAR_COLORS.length];
       groups[pick('vehicles', ideal)].push(body);
     }
     let all = null;
@@ -855,7 +1006,73 @@ export function buildModel(M, input, progress = () => {}) {
     }
   }
 
+  // ---- street furniture ---------------------------------------------------------
+  let pits = null;
+  if (on('furniture') && lod.furniture && feats.furniture.length) {
+    progress('furniture');
+    const made = streetFurniture(M, {
+      items: feats.furniture, roads, s, fine, ground: (p) => grid.at(p[0], p[1]), baseMm: P.baseMm,
+      free: (pts) => { const inB = inside(bXS, pts), inW = inside(join(join(seaXS, lakeXS), riverXS), pts), ok = inside(inner.offset(-0.8, 'Miter'), pts); return pts.map((_, k) => ok[k] && !inB[k] && !inW[k]); },
+    });
+    const mask = prism(inner, 0, zSky);
+    let before = null;
+    made.solids.forEach((list, k) => {
+      if (!list.length) return;
+      let m = M.Manifold.union(list).intersect(mask);
+      if (buildingsAll) m = m.subtract(buildingsAll);
+      if (props) m = m.subtract(props);
+      if (before) m = m.subtract(before);
+      m = bake(m);
+      if (m.isEmpty()) return;
+      before = before ? bake(before.add(m)) : m;
+      const key = 'furniture#' + Math.min(k, L.furniture.colors.length - 1);
+      solids[key] = solids[key] ? bake(solids[key].add(m)) : m;
+    });
+    if (made.pits.length) pits = M.Manifold.union(made.pits).intersect(mask);
+    for (const key of Object.keys(solids)) if (key.startsWith('furniture#')) props = props ? bake(props.add(solids[key])) : solids[key];
+    stats.furniture = made.count;
+  }
+
+  // ---- boats (invented) ---------------------------------------------------------
+  if (on('boats') && lod.boats) {
+    const still = lakes.filter((b) => !b.still && b.xs.area() > 40).map((b) => ({ xs: b.xs, level: b.level }));
+    if (!empty(seaXS)) still.push({ xs: seaXS, level: seaLevel });
+    const waters = still.map((b) => { const safe = b.xs.offset(-0.12, 'Round'); return { level: b.level, bounds: b.xs.bounds(), inside: (pts) => inside(safe, pts) }; });
+    if (waters.length) {
+      progress('boats');
+      const thin = 0.6 * fine;
+      const placed = placeBoats({ piers: feats.piers.map((p) => ({ line: p.line, half: p.width ? Math.max(p.width * s, 0.6) / 2 : 0 })), waters, s, minLen: 2.6 * fine, hash });
+      const lists = [[], []], kinds = new Map();
+      for (const b of placed) {
+        const key = b.kind + b.len.toFixed(2);
+        if (!kinds.has(key)) kinds.set(key, boatSolids(M, b.kind, b.len, thin));
+        kinds.get(key).forEach((m, k) => { if (m) lists[Math.min(k, L.boats.colors.length - 1)].push(m.rotate(0, 0, b.ang * 180 / Math.PI).translate(b.p[0], b.p[1], b.level - (P.waves ? 0.15 : 0))); });
+      }
+      let hulls = null;
+      lists.forEach((list, k) => {
+        if (!list.length) return;
+        let m = M.Manifold.union(list);
+        if (hulls) m = m.subtract(hulls);
+        if (props) m = m.subtract(props);
+        m = bake(m);
+        if (m.isEmpty()) return;
+        solids['boats#' + k] = m;
+        hulls = hulls ? bake(hulls.add(m)) : m;
+      });
+      if (hulls) props = props ? bake(props.add(hulls)) : hulls;
+      stats.boats = placed.length;
+    }
+  }
+
   progress('assemble');
+  if (proudAll) props = props ? bake(props.add(proudAll)) : bake(proudAll);
+  if (pits) {
+    // stairs go down: the hole is taken out of whatever lies there, and the steps stay
+    const steps = Object.keys(solids).filter((k) => k.startsWith('furniture#')).map((k) => solids[k]);
+    const hole = steps.length ? pits.subtract(M.Manifold.union(steps)) : pits;
+    for (const key of Object.keys(solids)) if (!key.startsWith('furniture#') && !key.startsWith('buildings#') && !key.startsWith('roofs#')) solids[key] = bake(solids[key].subtract(hole));
+    cuts.push(hole);
+  }
   if (props) {
     // trees and cars stand in the ground: take their volume out of whatever is under them
     for (const key of Object.keys(solids)) {
@@ -899,9 +1116,19 @@ export function buildModel(M, input, progress = () => {}) {
         positions = new Float32Array(mesh.numVert * 3);
         for (let i = 0; i < mesh.numVert; i++) for (let c = 0; c < 3; c++) positions[3 * i + c] = mesh.vertProperties[numProp * i + c];
       }
+      // faces left by the window openings go last, so they can be drawn as glass
+      let indices = new Uint32Array(mesh.triVerts), glassFrom = indices.length;
+      if (id === 'buildings' && glassIds.size && mesh.runOriginalID) {
+        const wall = [], glass = [];
+        for (let r = 0; r < mesh.runOriginalID.length; r++) {
+          const into = glassIds.has(mesh.runOriginalID[r]) ? glass : wall;
+          for (let t = mesh.runIndex[r]; t < mesh.runIndex[r + 1]; t++) into.push(mesh.triVerts[t]);
+        }
+        if (glass.length) { indices = Uint32Array.from(wall.concat(glass)); glassFrom = wall.length; }
+      }
       layers.push({
         id, k, key: id + '#' + k, color: L[id].colors[Math.min(k, L[id].colors.length - 1)],
-        positions: new Float32Array(positions), indices: new Uint32Array(mesh.triVerts),
+        positions: new Float32Array(positions), indices, glassFrom,
         volume: m.volume(), genus: m.genus(),
       });
     }
@@ -911,7 +1138,8 @@ export function buildModel(M, input, progress = () => {}) {
     info: {
       widthMm: W, heightMm: H, topMm: Math.max(...layers.map((l) => maxZ(l.positions))),
       scale: 1000 / s, mmPerM: s, widthM: proj.widthM, heightM: proj.heightM,
-      elevMin: eMin, elevMax: eMax, shaped, lod, ...stats,
+      elevMin: eMin, elevMax: eMax, shaped, lod, ...stats, fine, tooSmall,
+      finest: { line: markXS ? Math.max(0.15 * s, 0.42 * fine) : 0, window: stats.windows ? Math.max(1.15 * s, resin ? 0.28 : 0.5 * Math.min(1, fine)) : 0, pole: stats.furniture ? Math.max(0.25 * s, 0.8 * fine) : 0, rail: tracksXS && lod.twoRails ? Math.max(0.12 * s, 0.42 * fine) : 0 },
       names: names.filter((n) => n.ring && n.ring.length > 2).map((n) => ({ name: n.name, kind: n.kind, ring: simplifyLine(n.ring, 0.1).map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]) })),
       counts: Object.fromEntries(Object.entries(feats).map(([k, v]) => [k, v.length])),
     },

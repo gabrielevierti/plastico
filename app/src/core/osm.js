@@ -137,7 +137,7 @@ export function parseOsm(elements, toXY) {
   const out = {
     buildings: [], parts: [], roads: [], roadAreas: [], footLines: [], footAreas: [], rails: [],
     lakes: [], riverAreas: [], riverLines: [], green: [], coast: [], trees: [], treeRows: [], parkings: [],
-    crossings: [], fountains: [], urban: [],
+    crossings: [], fountains: [], urban: [], furniture: [], piers: [],
   };
   const proj = (g) => g.map((p) => toXY(p.lon, p.lat));
   const ringsOf = (el) => {
@@ -163,7 +163,14 @@ export function parseOsm(elements, toXY) {
     if (el.type === 'node') {
       if (el.lat == null) continue;
       if (t.natural === 'tree') out.trees.push({ p: toXY(el.lon, el.lat), id: el.id, conifer: t.leaf_type === 'needleleaved' });
-      else if (t.highway === 'crossing') out.crossings.push({ p: toXY(el.lon, el.lat), id: el.id });
+      else if (t.highway === 'crossing') {
+        out.crossings.push({ p: toXY(el.lon, el.lat), id: el.id });
+        if (t.crossing === 'traffic_signals') out.furniture.push({ kind: 'signal', p: toXY(el.lon, el.lat), id: el.id });
+      }
+      const kind = t.highway === 'street_lamp' ? 'lamp' : t.barrier === 'bollard' ? 'bollard' : t.highway === 'traffic_signals' ? 'signal'
+        : t.highway === 'stop' || t.highway === 'give_way' || t.traffic_sign ? 'sign' : t.highway === 'bus_stop' || (t.public_transport === 'platform' && t.bus === 'yes') ? 'stop'
+          : t.railway === 'subway_entrance' ? 'metro' : null;
+      if (kind) out.furniture.push({ kind, p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       else if (t.amenity === 'fountain') out.fountains.push({ p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       continue;
     }
@@ -255,8 +262,8 @@ export function parseOsm(elements, toXY) {
     }
     if (t.man_made === 'pier') {
       const rings = area(el);
-      if (rings.length) out.footAreas.push({ rings });
-      else if (el.geometry) out.footLines.push({ line: proj(el.geometry), width: parseLength(t.width) || 3, rank: 1 });
+      if (rings.length) { out.footAreas.push({ rings }); for (const r of rings) out.piers.push({ line: r.concat([r[0]]), width: 0 }); }
+      else if (el.geometry) { const line = proj(el.geometry), width = parseLength(t.width) || 3; out.footLines.push({ line, width, rank: 1 }); out.piers.push({ line, width }); }
       continue;
     }
     const grass = GRASS.leisure.has(t.leisure) || GRASS.landuse.has(t.landuse) || GRASS.natural.has(t.natural);
@@ -289,10 +296,11 @@ const GREY_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', '
   'garages', 'parking', 'train_station', 'transportation', 'service', 'stadium', 'grandstand']);
 const STONE_TYPES = new Set(['church', 'cathedral', 'chapel', 'civic', 'public', 'government', 'castle', 'monastery', 'temple', 'mosque', 'synagogue']);
 // Plaster tones of an ordinary street, picked per building so neighbours differ.
-const PLASTER = ['#e6d9b8', '#dcb77a', '#d39a6a', '#e9e2cf', '#c9705a', '#d8c9a8', '#e0c08a'];
+// the plaster colours of an Italian street: creams, ochres, a salmon pink, off-white, a little grey and brick
+const PLASTER = ['#e6d9b8', '#dcb77a', '#d39a6a', '#f1ede2', '#d29a82', '#d8c9a8', '#e0c08a', '#c9705a', '#f1ede2', '#bdbab1', '#d29a82', '#e6d9b8'];
 
 /** Heights in metres, roof description and the colours this building would like. */
-export function buildingInfo(b, levelHeight = 3, guessRoofs = true) {
+export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0) {
   const tags = b.tags;
   const type = tags.building && tags.building !== 'yes' ? tags.building : (tags['building:part'] && tags['building:part'] !== 'yes' ? tags['building:part'] : 'yes');
   let h = parseLength(tags.height) ?? parseLength(tags['building:height']);
@@ -312,7 +320,9 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true) {
   let guessed = false;
   if (!shape) {
     // Only ordinary houses get a guessed roof; anything bigger stays flat unless the map says otherwise.
-    if (guessRoofs && HOUSE_TYPES.has(type) && h <= 13 && min === 0) { shape = 'hipped'; guessed = true; }
+    // Only small, low houses get a guessed roof; anything bigger stays flat unless the map says otherwise.
+    const homely = HOUSE_TYPES.has(type) || type === 'yes' || type === 'villa' || type === 'apartments';
+    if (guessRoofs && homely && h <= 10.5 && min === 0 && areaM2 >= 25 && areaM2 <= 380) { shape = 'hipped'; guessed = true; }
     else shape = 'flat';
   }
   let roof = parseLength(tags['roof:height']);
@@ -323,8 +333,9 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true) {
     WALL_MATERIAL[tags['building:material']] || WALL_MATERIAL[tags['building:facade:material']] ||
     (GREY_TYPES.has(type) ? (seed < 0.5 ? '#b9b6ae' : '#a7a9a8') : STONE_TYPES.has(type) ? '#cfc6b0' : PLASTER[Math.floor(seed * PLASTER.length)]);
   const pitched = shape !== 'flat';
+  // flat roofs: gravel on most, dark felt on some
   const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] ||
-    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#b5553a') : '#8e9296');
+    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#b5553a') : (seed * 7 % 1 < 0.3 ? '#63676b' : '#8e9296'));
   return { h, min, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type, seed,
     name: tags.name || tags['name:it'] || tags.official_name || null };
 }

@@ -1,0 +1,23 @@
+// node test/store.mjs - which stored download serves which request, and how servers are asked.
+import { pickEntry, padded, contains } from '../app/src/store.js';
+import { fetchOsm, overpassQuery } from '../app/src/data.js';
+let bad = 0;
+const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) bad++; };
+const box = { w: 9.10, e: 9.12, s: 45.46, n: 45.47 }, now = 1e12;
+const entry = { id: 'a', bbox: padded(box, 'city'), tier: 'city', street: true, time: now - 1000 };
+ok(contains(entry.bbox, box), 'a download covers a little more than was asked');
+ok(pickEntry([entry], box, 'city', true, now) === entry, 'the same zone needs no request');
+const nudged = { w: 9.102, e: 9.122, s: 45.461, n: 45.471 };
+ok(pickEntry([entry], nudged, 'city', true, now) === entry, 'nor does the frame moved by a tenth');
+ok(pickEntry([entry], { w: 9.105, e: 9.11, s: 45.462, n: 45.466 }, 'city', true, now) === entry, 'nor a closer look inside it');
+ok(!pickEntry([entry], { w: 9.13, e: 9.15, s: 45.46, n: 45.47 }, 'city', true, now), 'a zone outside it does');
+ok(!pickEntry([{ ...entry, street: false }], box, 'city', true, now), 'data without street furniture does not serve a close-up');
+ok(!pickEntry([{ ...entry, time: now - 31 * 864e5 }], box, 'city', true, now), 'data older than 30 days is not used');
+ok(!pickEntry([entry], box, 'region', false, now), 'nor data of another scale');
+ok(/street_lamp/.test(overpassQuery(box, 'city', true)) && !/street_lamp/.test(overpassQuery(box, 'city', false)), 'street furniture is asked for close up only');
+const after = (ms, v, fail) => (u, b, sig) => new Promise((res, rej) => { const t = setTimeout(() => (fail ? rej(new Error('busy')) : res(v)), ms); sig.addEventListener('abort', () => clearTimeout(t)); });
+const S = ['https://a.example/x', 'https://b.example/x'];
+const run = (table) => fetchOsm(box, 'city', () => {}, { hedgeMs: 60, servers: S, ask: (u, b, g) => table[u](u, b, g) });
+ok(await run({ [S[0]]: after(500, 'A'), [S[1]]: after(20, 'B') }) === 'B', 'a slow server is overtaken by the next');
+ok(await run({ [S[0]]: after(5, '', true), [S[1]]: after(20, 'B') }) === 'B', 'a busy one is skipped at once');
+process.exit(bad ? 1 : 0);

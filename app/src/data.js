@@ -1,5 +1,7 @@
 // Network side: place search, OpenStreetMap features (Overpass) and elevation tiles.
 
+import { fetchTile } from './store.js';
+
 const OVERPASS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.private.coffee/api/interpreter',
@@ -8,7 +10,7 @@ const OVERPASS = [
 ];
 const TERRAIN = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 
-export const LIMITS = { cityKm: 5, regionKm: 30, maxKm: 80, minKm: 0.06 };
+export const LIMITS = { cityKm: 5, regionKm: 30, maxKm: 80, minKm: 0.06, streetKm: 1.6 };
 
 /** How much detail an area of this size gets. */
 export function tierFor(longKm) {
@@ -19,7 +21,7 @@ export function tierFor(longKm) {
   return 'tooBig';
 }
 
-export function overpassQuery(b, tier) {
+export function overpassQuery(b, tier, street = false) {
   const box = `${b.s.toFixed(6)},${b.w.toFixed(6)},${b.n.toFixed(6)},${b.e.toFixed(6)}`;
   const q = [];
   if (tier === 'city') {
@@ -29,6 +31,8 @@ export function overpassQuery(b, tier) {
       'way["railway"~"^(tram|light_rail|rail|narrow_gauge|subway|platform)$"];',
       'node["natural"="tree"];', 'way["natural"="tree_row"];', 'node["highway"="crossing"];', 'nwr["amenity"="fountain"];',
       'wr["amenity"="parking"];', 'wr["man_made"="pier"];');
+    // small areas also get what stands on the pavement
+    if (street) q.push('node["highway"~"^(street_lamp|traffic_signals|stop|give_way|bus_stop)$"];', 'node["barrier"="bollard"];', 'node["railway"="subway_entrance"];', 'node["traffic_sign"];');
   } else if (tier === 'region') {
     q.push('way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link)$"];',
       'way["waterway"~"^(river|stream|canal)$"];', 'way["railway"~"^(rail|narrow_gauge)$"];');
@@ -61,8 +65,11 @@ async function askOverpass(url, body, signal) {
  * The map data, from the first server that answers. A second server is asked as
  * well when the first one is slow or fails, so a busy server costs seconds, not minutes.
  */
-export function fetchOsm(bbox, tier, onTry = () => {}, { hedgeMs = 7000, timeoutMs = 150000, servers = OVERPASS, ask = askOverpass } = {}) {
-  const body = 'data=' + encodeURIComponent(overpassQuery(bbox, tier));
+export function fetchOsm(bbox, tier, onTry = () => {}, { hedgeMs = 7000, timeoutMs = 150000, servers = OVERPASS, ask = askOverpass, street = false } = {}) {
+  const body = 'data=' + encodeURIComponent(overpassQuery(bbox, tier, street));
+  // begin with the server that answered last time
+  servers = servers.slice();
+  try { const i = servers.indexOf(localStorage.getItem('plastico.server')); if (i > 0) servers.unshift(...servers.splice(i, 1)); } catch { /* no storage */ }
   return new Promise((resolve, reject) => {
     const running = new Map();
     let next = 0, settled = false, lastError = null, hedge = 0;
@@ -75,7 +82,7 @@ export function fetchOsm(bbox, tier, onTry = () => {}, { hedgeMs = 7000, timeout
       const timer = setTimeout(() => ctl.abort(), timeoutMs);
       clearTimeout(hedge);
       hedge = setTimeout(start, hedgeMs);
-      ask(url, body, ctl.signal).then((text) => finish(resolve, text), (err) => {
+      ask(url, body, ctl.signal).then((text) => { try { localStorage.setItem('plastico.server', url); } catch { /* no storage */ } finish(resolve, text); }, (err) => {
         lastError = err && err.name === 'AbortError' ? new Error(`${host}: timeout`) : err;
         running.delete(url);
         if (next < servers.length) start();
@@ -94,7 +101,7 @@ async function loadTile(z, x, y) {
   const url = TERRAIN.replace('{z}', z).replace('{x}', ((x % n) + n) % n).replace('{y}', y);
   for (let attempt = 0; ; attempt++) {
     try {
-      const res = await fetch(url);
+      const res = await fetchTile(url);
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const bmp = await createImageBitmap(await res.blob(), { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
       const cv = typeof OffscreenCanvas !== 'undefined' ? new OffscreenCanvas(256, 256) : Object.assign(document.createElement('canvas'), { width: 256, height: 256 });
@@ -160,23 +167,34 @@ export async function fetchDem(bbox, widthM, heightM, nLong = 321, onProgress = 
       data[j * nx + i] = sample(mercX(bbox.w + (bbox.e - bbox.w) * i / (nx - 1), z), gy);
     }
   }
-  // The tiles are stepped where they are upsampled; one light pass removes the terraces.
+  // Close up, the grid is far finer than the survey behind the tiles (about 30 m, heights
+  // in whole metres): slopes would come out as terraces. Blur over the survey's own grain.
   const tilePx = 156543.034 * Math.cos(lat * Math.PI / 180) / 2 ** z;
-  if (spacing < tilePx * 2 || z >= 12) smooth(data, nx, ny);
+  if (spacing < 12) smooth(data, nx, ny, Math.min(26, 11 / spacing));
+  else if (spacing < tilePx * 2 || z >= 12) smooth(data, nx, ny, 1);
   return { nx, ny, data, zoom: z, tiles: tw * th };
 }
 
-function smooth(d, nx, ny) {
-  const src = Float32Array.from(d);
-  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
-    let s = 0, w = 0;
-    for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) {
-      const x = i + a, y = j + b;
-      if (x < 0 || y < 0 || x >= nx || y >= ny) continue;
-      const k = (a === 0 ? 2 : 1) * (b === 0 ? 2 : 1);
-      s += src[y * nx + x] * k; w += k;
+/** A soft blur of radius r cells (three box passes, close to a Gaussian). */
+export function smooth(d, nx, ny, r = 1) {
+  r = Math.max(1, Math.round(r));
+  const tmp = new Float32Array(d.length);
+  const pass = (src, dst, n, stride, lines, lineStride) => {
+    for (let l = 0; l < lines; l++) {
+      const o = l * lineStride;
+      let sum = 0, cnt = 0;
+      for (let i = 0; i <= Math.min(r, n - 1); i++) { sum += src[o + i * stride]; cnt++; }
+      for (let i = 0; i < n; i++) {
+        dst[o + i * stride] = sum / cnt;
+        const add = i + r + 1, sub = i - r;
+        if (add < n) { sum += src[o + add * stride]; cnt++; }
+        if (sub >= 0) { sum -= src[o + sub * stride]; cnt--; }
+      }
     }
-    d[j * nx + i] = s / w;
+  };
+  for (let k = 0; k < 3; k++) {
+    pass(d, tmp, nx, 1, ny, nx);      // along x
+    pass(tmp, d, ny, nx, nx, 1);      // along y
   }
 }
 

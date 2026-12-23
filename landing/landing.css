@@ -69,6 +69,13 @@ main h2 { font-size: clamp(30px, 4.2vw, 64px); font-weight: 850; font-stretch: 1
 .scaleBody li { padding: 13px 0; border-bottom: 1px solid var(--line); }
 .scaleBody li:first-child { border-top: 1px solid var(--line); }
 
+.real > p { max-width: 62ch; font-size: 19px; color: var(--soft); margin: 16px 0 0; }
+.realGrid { display: grid; grid-template-columns: 1fr 1fr; gap: clamp(16px, 2.4vw, 32px); margin-top: clamp(28px, 4vw, 52px); }
+.realGrid figure { margin: 0; }
+.realGrid img { display: block; width: 100%; height: auto; border-radius: 10px; border: 1.5px solid var(--ink); }
+.realGrid figcaption { display: flex; justify-content: space-between; gap: 12px; padding: 10px 2px 0; }
+@media (max-width: 700px) { .realGrid { grid-template-columns: 1fr; } }
+
 .print { background: var(--mat-deep); color: #f3f5f2; max-width: none !important; }
 .print > * { max-width: 1328px; margin-left: auto; margin-right: auto; }
 .print dl { display: grid; grid-template-columns: repeat(3, 1fr); gap: clamp(18px, 3vw, 40px); margin-top: clamp(28px, 4vw, 56px); margin-bottom: clamp(32px, 5vw, 64px); }

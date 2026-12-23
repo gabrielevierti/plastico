@@ -28,23 +28,62 @@ function matTexture() {
   });
 }
 
-// Patterns are grey tiles that multiply the colour: mid grey changes nothing.
+// Patterns are grey tiles that multiply the colour: mid grey changes nothing. They are
+// kept faint on purpose: enough to tell grass from asphalt, never enough to look like noise.
 const rnd = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const soft = (g, n, r, count, lo, hi, size) => {
+  g.fillStyle = '#808080'; g.fillRect(0, 0, n, n);
+  for (let i = 0; i < count; i++) {
+    const v = lo + r() * (hi - lo), x = r() * n, y = r() * n, rad = size * (0.6 + r());
+    // drawn nine times so the tile repeats without a seam
+    for (const ox of [-n, 0, n]) for (const oy of [-n, 0, n]) {
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad);
+      gr.addColorStop(0, `rgba(${v},${v},${v},0.5)`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
+      g.fillStyle = gr; g.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2);
+    }
+  }
+};
 const PATTERNS = {
-  grain: (g, n) => { g.fillStyle = '#808080'; g.fillRect(0, 0, n, n); const r = rnd(7); for (let i = 0; i < 2600; i++) { const v = 112 + r() * 34; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(r() * n, r() * n, 2, 2); } },
-  asphalt: (g, n) => { g.fillStyle = '#7e7e7e'; g.fillRect(0, 0, n, n); const r = rnd(3); for (let i = 0; i < 5200; i++) { const v = 96 + r() * 70; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(r() * n, r() * n, 1.5, 1.5); } },
-  grass: (g, n) => { g.fillStyle = '#808080'; g.fillRect(0, 0, n, n); const r = rnd(11); for (let i = 0; i < 900; i++) { const v = 100 + r() * 62; g.fillStyle = `rgba(${v},${v},${v},0.55)`; g.beginPath(); g.arc(r() * n, r() * n, 2 + r() * 5, 0, 6.3); g.fill(); } },
-  paving: (g, n) => { g.fillStyle = '#868686'; g.fillRect(0, 0, n, n); g.strokeStyle = 'rgba(90,90,90,0.55)'; g.lineWidth = 2; const c = n / 4; for (let i = 0; i <= 4; i++) { g.beginPath(); g.moveTo(i * c, 0); g.lineTo(i * c, n); g.moveTo(0, i * c); g.lineTo(n, i * c); g.stroke(); } },
-  tiles: (g, n) => { g.fillStyle = '#848484'; g.fillRect(0, 0, n, n); g.strokeStyle = 'rgba(96,96,96,0.5)'; g.lineWidth = 3; for (let i = 0; i < 8; i++) { g.beginPath(); g.moveTo(0, i * n / 8); g.lineTo(n, i * n / 8); g.stroke(); } const r = rnd(5); for (let i = 0; i < 500; i++) { const v = 110 + r() * 40; g.fillStyle = `rgba(${v},${v},${v},0.5)`; g.fillRect(r() * n, r() * n, 6, 3); } },
-  ripples: (g, n) => { g.fillStyle = '#808080'; g.fillRect(0, 0, n, n); g.lineWidth = 3; for (let i = 0; i < 6; i++) { g.strokeStyle = i % 2 ? 'rgba(150,150,150,0.5)' : 'rgba(108,108,108,0.45)'; g.beginPath(); for (let x = 0; x <= n; x += 8) { const y = (i + 0.5) * n / 6 + Math.sin(x / n * Math.PI * 4 + i) * 7; if (x) g.lineTo(x, y); else g.moveTo(x, y); } g.stroke(); } },
-  // one window per tile: a storey high, a bay wide
-  windows: (g, n) => { g.fillStyle = '#868686'; g.fillRect(0, 0, n, n); g.fillStyle = '#4e545c'; g.fillRect(n * 0.3, n * 0.24, n * 0.4, n * 0.5); g.fillStyle = 'rgba(255,255,255,0.18)'; g.fillRect(n * 0.3, n * 0.24, n * 0.4, n * 0.06); g.fillStyle = 'rgba(70,70,70,0.4)'; g.fillRect(0, n * 0.96, n, n * 0.04); },
+  grass: (g, n) => soft(g, n, rnd(11), 70, 104, 150, n / 9),
+  asphalt: (g, n) => soft(g, n, rnd(3), 260, 112, 142, n / 40),
+  tiles: (g, n) => { g.fillStyle = '#828282'; g.fillRect(0, 0, n, n); g.fillStyle = 'rgba(100,100,100,0.5)'; for (let i = 0; i < 6; i++) g.fillRect(0, i * n / 6, n, n / 40); },
 };
-// which pattern a layer wears, on which faces, and how large one tile is in metres
-const WEAR = {
-  terrain: ['grain', 'top', 6], urban: ['paving', 'top', 12], green: ['grass', 'top', 9], roads: ['asphalt', 'top', 5], paths: ['paving', 'top', 4],
-  roofs: ['tiles', 'top', 4], water: ['ripples', 'top', 14], rivers: ['ripples', 'top', 10], sea: ['ripples', 'top', 30], buildings: ['windows', 'side', 3],
-};
+// which pattern a layer wears, how large one tile is in metres, and how strongly it shows
+const WEAR = { terrain: ['asphalt', 16, 0.1], paths: ['asphalt', 9, 0.12], green: ['grass', 26, 0.2], roads: ['asphalt', 7, 0.16], roofs: ['tiles', 2.4, 0.14] };
+// layers whose curves are shaded smooth; the others keep their facets
+const SMOOTH = new Set(['terrain', 'urban', 'green', 'roads', 'paths', 'markings', 'rails', 'water', 'rivers', 'sea']);
+
+/** Normals that are smooth across gentle bends and sharp across real edges. Returns un-indexed arrays. */
+function creased(pos, idx, creaseDeg = 38) {
+  const nt = idx.length / 3, nv = pos.length / 3, lim = Math.cos(creaseDeg * Math.PI / 180);
+  const fn = new Float32Array(nt * 3), fu = new Float32Array(nt * 3);
+  for (let t = 0; t < nt; t++) {
+    const a = idx[3 * t] * 3, b = idx[3 * t + 1] * 3, c = idx[3 * t + 2] * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const x = uy * vz - uz * vy, y = uz * vx - ux * vz, z = ux * vy - uy * vx, l = Math.hypot(x, y, z) || 1;
+    fn[3 * t] = x; fn[3 * t + 1] = y; fn[3 * t + 2] = z;
+    fu[3 * t] = x / l; fu[3 * t + 1] = y / l; fu[3 * t + 2] = z / l;
+  }
+  const start = new Uint32Array(nv + 1);
+  for (let i = 0; i < idx.length; i++) start[idx[i] + 1]++;
+  for (let v = 0; v < nv; v++) start[v + 1] += start[v];
+  const fill = Uint32Array.from(start.subarray(0, nv)), faces = new Uint32Array(idx.length);
+  for (let i = 0; i < idx.length; i++) faces[fill[idx[i]]++] = (i / 3) | 0;
+  const P = new Float32Array(idx.length * 3), N = new Float32Array(idx.length * 3);
+  for (let i = 0; i < idx.length; i++) {
+    const v = idx[i], t = (i / 3) | 0;
+    let x = 0, y = 0, z = 0;
+    for (let k = start[v]; k < start[v + 1]; k++) {
+      const g = faces[k];
+      if (fu[3 * t] * fu[3 * g] + fu[3 * t + 1] * fu[3 * g + 1] + fu[3 * t + 2] * fu[3 * g + 2] >= lim) { x += fn[3 * g]; y += fn[3 * g + 1]; z += fn[3 * g + 2]; }
+    }
+    const l = Math.hypot(x, y, z) || 1;
+    N[3 * i] = x / l; N[3 * i + 1] = y / l; N[3 * i + 2] = z / l;
+    P[3 * i] = pos[3 * v]; P[3 * i + 1] = pos[3 * v + 1]; P[3 * i + 2] = pos[3 * v + 2];
+  }
+  return { P, N };
+}
 
 export class Preview {
   /** @param opts { interactive, autoRotate, onHover } */
@@ -78,7 +117,7 @@ export class Preview {
     this.sun.shadow.bias = -0.0006;
     this.sun.shadow.radius = 2.5;
     this.scene.add(this.sun, this.sun.target);
-    this.scene.add(new THREE.HemisphereLight(0xdfe9f2, 0x6b6a5c, 0.2));
+    this.scene.add(new THREE.HemisphereLight(0xdfe9f2, 0x9a9482, 1.05));
 
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, map: matTexture() }));
     this.ground.material.map.anisotropy = r.capabilities.getMaxAnisotropy();
@@ -93,6 +132,7 @@ export class Preview {
       this.patterns[k].anisotropy = 4;
     }
     this.textured = opts.textures !== false;
+    this.clock = { value: 0 };
     this.group = new THREE.Group();
     this.scene.add(this.group);
     this.size = 200; this.top = 10; this.mmPerM = 0.1;
@@ -115,6 +155,24 @@ export class Preview {
   }
 
   render() { this.renderer.render(this.scene, this.camera); }
+
+  /** Lets the water drift, a few frames a second, only while it is on screen and someone may be looking. */
+  flow() {
+    if (this.flowing || !this.opts.moving) return;
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    this.flowing = true;
+    let last = 0;
+    const tick = (now) => {
+      requestAnimationFrame(tick);
+      if (now - last < 45 || document.hidden || !this.wet || !this.textured || !this.el.clientWidth || this.el.classList.contains('covered')) return;
+      this.clock.value += Math.min(0.1, (now - last) / 1000);
+      last = now;
+      this.renderer.shadowMap.autoUpdate = false;     // nothing that casts a shadow has moved
+      this.render();
+      this.renderer.shadowMap.autoUpdate = true;
+    };
+    requestAnimationFrame(tick);
+  }
 
   spin(degPerSecond) {
     let last = performance.now();
@@ -158,39 +216,86 @@ export class Preview {
   }
 
   clear() {
-    for (const m of [...this.group.children]) { m.geometry.dispose(); m.material.dispose(); this.group.remove(m); }
+    for (const m of [...this.group.children]) { m.geometry.dispose(); for (const mat of [].concat(m.material)) mat.dispose(); this.group.remove(m); }
   }
 
   material(l) {
     const wet = WATER.has(l.id);
     const mat = new THREE.MeshStandardMaterial({
-      color: l.color, flatShading: true, metalness: 0,
-      roughness: wet ? 0.14 : l.id === 'roads' ? 0.95 : 0.8, envMapIntensity: wet ? 1.6 : 0.8,
+      color: l.color, flatShading: !SMOOTH.has(l.id), metalness: 0,
+      roughness: wet ? 0.16 : l.id === 'roads' ? 0.95 : 0.82, envMapIntensity: wet ? 1.25 : 0.8,
     });
+    if (wet) {
+      // Water: ripples from three drifting layers of noise. They calm down with distance, so the
+      // far side stays a clean sheet, and the sky tints the surface where you look along it.
+      const len = Math.max(3, Math.min(11, 18 * this.mmPerM));
+      const u = { wLen: { value: 1 / len }, wAmp: { value: this.textured ? 1 : 0 }, wTime: this.clock };
+      mat.roughness = 0.22;
+      mat.userData.water = u;
+      mat.onBeforeCompile = (sh) => {
+        Object.assign(sh.uniforms, u);
+        sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWp = (modelMatrix * vec4(position, 1.0)).xyz;');
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', `#include <common>
+            varying vec3 vWp; uniform float wLen; uniform float wAmp; uniform float wTime;
+            float wH(vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
+            // value noise with its gradient: x = height, yz = slope
+            vec3 wN(vec2 p) {
+              vec2 i = floor(p), f = fract(p), w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), d = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+              float a = wH(i), b = wH(i + vec2(1, 0)), c = wH(i + vec2(0, 1)), e = wH(i + vec2(1, 1));
+              float k = a - b - c + e;
+              return vec3(a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y, d * (vec2(b - a, c - a) + k * w.yx));
+            }`)
+          .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+            {
+              vec3 flatN = normalize(cross(dFdx(vWp), dFdy(vWp)));
+              if (flatN.z > 0.5) {
+                vec2 q = vWp.xy * wLen;
+                float px = length(fwidth(q));
+                mat2 r1 = mat2(0.8, 0.6, -0.6, 0.8), r2 = mat2(0.28, 0.96, -0.96, 0.28);
+                vec3 n1 = wN(q * vec2(0.55, 1.0) + vec2(0.10, 0.16) * wTime);
+                vec3 n2 = wN(r1 * q * 1.9 + n1.yz * 0.25 - vec2(0.17, 0.09) * wTime);
+                vec3 n3 = wN(r2 * q * 4.3 + n2.yz * 0.2 + vec2(0.12, -0.2) * wTime);
+                float f1 = 1.0 - smoothstep(0.25, 0.8, px), f2 = 1.0 - smoothstep(0.13, 0.42, px), f3 = 1.0 - smoothstep(0.06, 0.2, px);
+                vec2 g = n1.yz * vec2(0.55, 1.0) * 0.10 * f1 + (n2.yz * r1) * 0.055 * f2 + (n3.yz * r2) * 0.03 * f3;
+                vec3 nW = normalize(vec3(-g * wAmp, 1.0));
+                normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
+                float broad = wN(q * 0.13 + 7.0).x * 0.6 + wN(q * 0.31).x * 0.4;
+                float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);
+                diffuseColor.rgb *= mix(1.0, 0.84 + 0.26 * broad, wAmp);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.84, 0.9), 0.55 * graze * wAmp);
+              }
+            }`);
+      };
+      return mat;
+    }
     const wear = WEAR[l.id];
     if (!wear) return mat;
-    const tile = wear[2] * this.mmPerM;                 // mm per tile
-    // too fine to see: skip, rather than shimmer
-    const strength = tile < 0.35 ? 0 : wear[0] === 'windows' ? Math.min(0.62, (tile - 0.35) * 0.9) : Math.min(0.55, 0.25 + tile * 0.12);
-    const u = { pTex: { value: this.patterns[wear[0]] }, pTile: { value: 1 / Math.max(tile, 0.0001) }, pMix: { value: this.textured ? strength : 0 }, pSide: { value: wear[1] === 'side' ? 1 : 0 } };
+    const tile = wear[1] * this.mmPerM;                 // mm per tile
+    const strength = tile < 0.5 ? 0 : wear[2];          // too fine to see: skip, rather than shimmer
+    const u = { pTex: { value: this.patterns[wear[0]] }, pTile: { value: 1 / Math.max(tile, 0.0001) }, pMix: { value: this.textured ? strength : 0 } };
     mat.userData.pattern = { u, strength };
     mat.onBeforeCompile = (sh) => {
       Object.assign(sh.uniforms, u);
       sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWp;')
         .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWp = (modelMatrix * vec4(position, 1.0)).xyz;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying vec3 vWp;\nuniform sampler2D pTex;\nuniform float pTile;\nuniform float pMix;\nuniform float pSide;')
+        .replace('#include <common>', '#include <common>\nvarying vec3 vWp;\nuniform sampler2D pTex;\nuniform float pTile;\nuniform float pMix;')
         .replace('#include <map_fragment>', `#include <map_fragment>
           {
             vec3 wn = normalize(cross(dFdx(vWp), dFdy(vWp)));
-            float up = step(0.6, abs(wn.z));
-            vec2 tuv = mix(vec2(abs(wn.x) > abs(wn.y) ? vWp.y : vWp.x, vWp.z), vWp.xy, up) * pTile;
-            float use = mix(up, 1.0 - up, pSide);
-            vec3 pat = texture2D(pTex, tuv).rgb * 2.0;
-            diffuseColor.rgb *= mix(vec3(1.0), pat, pMix * use);
+            vec3 pat = texture2D(pTex, vWp.xy * pTile).rgb * 2.0;
+            diffuseColor.rgb *= mix(vec3(1.0), pat, pMix * smoothstep(0.35, 0.6, abs(wn.z)));
           }`);
     };
     return mat;
+  }
+
+  /** The colour of a window opening: the wall, darker and bluer, or just the wall when patterns are off. */
+  glassColor(wall) {
+    const c = new THREE.Color(wall);
+    return this.textured ? c.multiplyScalar(0.42).lerp(new THREE.Color('#2c3a46'), 0.45) : c;
   }
 
   /** parts: [{key, id, color, positions, indices}] */
@@ -199,14 +304,31 @@ export class Preview {
     this.mmPerM = info.mmPerM || 1000 / (info.scale || 5000);
     parts.forEach((l, order) => {
       const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(l.positions, 3));
-      g.setIndex(new THREE.BufferAttribute(l.indices, 1));
-      const mesh = new THREE.Mesh(g, this.material(l));
+      if (SMOOTH.has(l.id)) {
+        const { P, N } = creased(l.positions, l.indices);
+        g.setAttribute('position', new THREE.BufferAttribute(P, 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+      } else {
+        g.setAttribute('position', new THREE.BufferAttribute(l.positions, 3));
+        g.setIndex(new THREE.BufferAttribute(l.indices, 1));
+      }
+      let material = this.material(l);
+      if (l.glassFrom !== undefined && l.glassFrom < l.indices.length) {
+        // the faces of the window openings come last in the list: they get their own material
+        g.addGroup(0, l.glassFrom, 0);
+        g.addGroup(l.glassFrom, l.indices.length - l.glassFrom, 1);
+        const glass = new THREE.MeshStandardMaterial({ color: this.glassColor(l.color), flatShading: true, metalness: 0, roughness: 0.22, envMapIntensity: 1.3 });
+        glass.userData.glassOf = l.color;
+        material = [material, glass];
+      }
+      const mesh = new THREE.Mesh(g, material);
       mesh.name = l.key || l.id;
       mesh.userData = { id: l.id, order };
       mesh.castShadow = mesh.receiveShadow = true;
       this.group.add(mesh);
     });
+    this.wet = parts.some((l) => WATER.has(l.id));
+    this.flow();
     const first = !this.hasModel;
     this.hasModel = true;
     this.size = Math.max(info.widthMm, info.heightMm);
@@ -220,12 +342,21 @@ export class Preview {
 
   setColor(key, color) {
     const m = this.group.getObjectByName(key);
-    if (m) { m.material.color.set(color); this.render(); }
+    if (!m) return;
+    const mats = [].concat(m.material);
+    mats[0].color.set(color);
+    if (mats[1]) { mats[1].userData.glassOf = color; mats[1].color.copy(this.glassColor(color)); }
+    this.render();
   }
 
   setTextures(on) {
     this.textured = on;
-    for (const m of this.group.children) { const p = m.material.userData.pattern; if (p) p.u.pMix.value = on ? p.strength : 0; }
+    for (const m of this.group.children) for (const mat of [].concat(m.material)) {
+      const p = mat.userData.pattern;
+      if (p) p.u.pMix.value = on ? p.strength : 0;
+      if (mat.userData.water) mat.userData.water.wAmp.value = on ? 1 : 0;
+      if (mat.userData.glassOf) mat.color.copy(this.glassColor(mat.userData.glassOf));
+    }
     this.render();
   }
 

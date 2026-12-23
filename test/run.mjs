@@ -43,13 +43,19 @@ const circle = (scene, frac = 0.5) => {
 };
 const V = { layers: { vehicles: { on: true } } };
 const cases = [
-  { name: 'town, 1.5 km', scene: {}, params: {}, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true, wall: true },
-  { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: V, expect: ['terrain', 'green', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], rim: true },
+  { name: 'town, 1.5 km', scene: {}, params: {}, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true, wall: true, boats: true },
+  { name: 'town with waves on the water', scene: {}, params: { waves: true }, expect: ['water', 'sea', 'boats'], boats: true },
+  { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: V, expect: ['terrain', 'green', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], rim: true, windows: true, furniture: true },
   { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: V, expect: ['roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], twoRails: true },
   { name: 'round frame, flat base, no sea', scene: { sizeM: 900, center: [-100, 0] }, params: { layers: { terrain: { on: false }, sea: { on: false } } }, shape: circle, expect: ['terrain', 'roads', 'buildings'], round: true },
   { name: 'hillside with three terrain colours', scene: { sizeM: 900, center: [380, 420] }, params: { layers: { terrain: { colors: ['#d8d2c2', '#b9a98a', '#8c7a5e'] } } }, expect: ['terrain', 'green', 'trees'], bands: 3 },
   { name: 'stretched town, 12 km, no buildings', scene: { sizeM: 12000, n: 241, k: 8, center: [0, 40] }, params: { widthMm: 200, layers: { buildings: { on: false } } }, expect: ['terrain', 'roads', 'sea', 'urban'] },
-  { name: 'one filament', scene: { sizeM: 600, center: [120, 40] }, params: { layers: Object.fromEntries(['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees'].map((id) => [id, { colors: ['#e8e4da'] }])) }, expect: ['terrain', 'roads', 'buildings'], mono: true },
+  { name: 'one filament, close up: markings are engraved', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: { layers: Object.fromEntries(['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture', 'boats'].map((id) => [id, { colors: ['#e8e4da'] }])) }, expect: ['terrain', 'roads', 'buildings'], mono: true, engraved: true },
+  { name: 'resin, 600 m: details from half the size', scene: { sizeM: 600, center: [120, 40] }, params: { printer: 'resin' }, expect: ['terrain', 'roads', 'markings', 'buildings'], windows: true },
+  { name: 'filament, 600 m: too small for windows', scene: { sizeM: 600, center: [120, 40] }, params: {}, expect: ['terrain', 'roads', 'buildings'], noWindows: true },
+  { name: 'filament, 600 m, detail turned up: windows and markings appear', scene: { sizeM: 600, center: [120, 40] }, params: { detail: 2 }, expect: ['terrain', 'roads', 'markings', 'buildings', 'furniture'], windows: true },
+  { name: 'neighbourhood, detail turned down: plain blocks', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: { detail: -2 }, expect: ['terrain', 'roads', 'buildings'], noWindows: true },
+  { name: 'one filament', scene: { sizeM: 600, center: [120, 40] }, params: { layers: Object.fromEntries(['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture', 'boats'].map((id) => [id, { colors: ['#e8e4da'] }])) }, expect: ['terrain', 'roads', 'buildings'], mono: true },
 ];
 
 for (const cfg of cases) {
@@ -102,6 +108,29 @@ for (const cfg of cases) {
     for (let p = 0; p < t.positions.length; p += 3) far = Math.max(far, Math.hypot(t.positions[p], t.positions[p + 1]));
     ok(Math.abs(far - i.widthMm / 2) < 0.1, `the base is round (radius ${far.toFixed(2)} mm)`);
   }
+  if (cfg.windows) {
+    const glass = res.layers.filter((l) => l.id === 'buildings').reduce((a, l) => a + (l.indices.length - l.glassFrom) / 3, 0);
+    ok(i.windows > 50 && glass >= i.windows * 6, `windows are cut into the walls: ${i.windows} openings, ${glass} faces marked as glass`);
+    // an opening must be open to the outside: no bubble sealed inside a wall
+    const sealed = keys.filter((k) => k.startsWith('buildings#')).reduce((a, k) => a + res.solids[k].decompose().filter((c) => c.volume() < 0).length, 0);
+    ok(sealed === 0, 'no opening is sealed inside a wall');
+  }
+  if (cfg.furniture) {
+    ok(i.furniture > 20 && ids.has('furniture'), `street furniture stands on the pavements: ${i.furniture} pieces`);
+    const f = res.layers.filter((l) => l.id === 'furniture');
+    ok(f.length === 2, 'poles in one colour, signs in another');
+  }
+  {
+    // no slice of a building left standing alone at the edge of the model
+    let thin = 0;
+    for (const k of keys.filter((x) => x.startsWith('buildings#'))) for (const c of res.solids[k].decompose()) {
+      const b = c.boundingBox(), edge = Math.max(Math.abs(b.min[0]), Math.abs(b.max[0])) > i.widthMm / 2 - 1.1 || Math.max(Math.abs(b.min[1]), Math.abs(b.max[1])) > i.heightMm / 2 - 1.1;
+      if (edge && !cfg.shape && Math.min(b.max[0] - b.min[0], b.max[1] - b.min[1]) < 1.15) thin++;
+    }
+    ok(thin === 0, 'no slice of a building is left standing at the edge' + (thin ? ` (${thin})` : ''));
+  }
+  if (cfg.noWindows) ok(i.windows === 0 && !ids.has('markings'), 'no windows and no markings below their scale');
+  if (cfg.engraved) ok(!ids.has('markings') && i.lod.markings, 'markings are not a part of their own: they are cut into the road');
   if (cfg.rim) {
     let far = 0;
     for (const l of res.layers) if (l.id !== 'terrain') for (let p = 0; p < l.positions.length; p += 3) far = Math.max(far, Math.abs(l.positions[p]), Math.abs(l.positions[p + 1]));
@@ -112,6 +141,9 @@ for (const cfg of cases) {
     const hit = n && keys.filter((k) => k.startsWith('buildings#')).some((k) => res.solids[k].intersect(M.Manifold.cube([1, 0.5, 400], true).translate(n.ring[0][0] + 3, (n.ring[0][1] + n.ring[2][1]) / 2, 0)).volume() > 0.05);
     ok(!!hit, 'a wall thinner than 1 mm is thickened and kept, not dropped');
     ok(i.names.some((x) => x.name === 'Chiesa di San Demo'), 'named buildings are listed for the hover labels');
+  }
+  if (cfg.boats) {
+    ok(i.boats > 3 && ids.has('boats'), `boats float on the lake and the sea: ${i.boats}`);
   }
   if (cfg.mono) ok(filamentPlan(res.layers).slots.length === 1, 'with one colour everywhere the model needs a single filament');
   if (cfg.bands) ok(res.layers.filter((l) => l.id === 'terrain').length === cfg.bands, `terrain is split into ${cfg.bands} elevation colours`);

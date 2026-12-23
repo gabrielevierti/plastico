@@ -10,7 +10,14 @@ self.onmessage = async (e) => {
     const M = await Module();
     M.setup();
     self.postMessage({ type: 'progress', key: 'parse' });
-    const els = elements || (osmText ? JSON.parse(osmText).elements : []);
+    // the stored data may cover more than this zone: leave the rest out
+    const near = (el) => {
+      const mx = (bbox.e - bbox.w) * 0.02, my = (bbox.n - bbox.s) * 0.02;
+      if (el.type === 'node') return el.lon >= bbox.w - mx && el.lon <= bbox.e + mx && el.lat >= bbox.s - my && el.lat <= bbox.n + my;
+      const b = el.bounds;
+      return !b || (b.maxlon >= bbox.w - mx && b.minlon <= bbox.e + mx && b.maxlat >= bbox.s - my && b.minlat <= bbox.n + my);
+    };
+    const els = elements || (osmText ? JSON.parse(osmText).elements.filter(near) : []);
     const res = buildModel(M, { bbox, shape, dem, elements: els, params }, (key) => self.postMessage({ type: 'progress', key }));
     const transfer = [];
     for (const l of res.layers) transfer.push(l.positions.buffer, l.indices.buffer);
