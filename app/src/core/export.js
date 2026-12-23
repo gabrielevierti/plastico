@@ -17,12 +17,22 @@ function concat(chunks) {
   return out;
 }
 
-export const PRINTERS = {
-  p1p: { name: 'Bambu Lab P1P', printer: 'Bambu Lab P1P 0.4 nozzle', process: '0.20mm Standard @BBL P1P', filament: 'Bambu PLA Basic @BBL P1P', bed: 256 },
-  x1c: { name: 'Bambu Lab X1 Carbon', printer: 'Bambu Lab X1 Carbon 0.4 nozzle', process: '0.20mm Standard @BBL X1C', filament: 'Bambu PLA Basic @BBL X1C', bed: 256 },
-  a1: { name: 'Bambu Lab A1', printer: 'Bambu Lab A1 0.4 nozzle', process: '0.20mm Standard @BBL A1', filament: 'Bambu PLA Basic @BBL A1', bed: 256 },
-  a1m: { name: 'Bambu Lab A1 mini', printer: 'Bambu Lab A1 mini 0.4 nozzle', process: '0.20mm Standard @BBL A1M', filament: 'Bambu PLA Basic @BBL A1M', bed: 180 },
-};
+/** Parts of one layer that ended up the same colour become one part: one filament, one entry in the slicer. */
+export function gather(parts) {
+  const out = [], seen = new Map();
+  for (const l of parts) {
+    const key = l.id + l.color.toLowerCase(), o = seen.get(key);
+    if (!o) { const c = { id: l.id, k: out.filter((x) => x.id === l.id).length, color: l.color, name: l.name, list: [l] }; seen.set(key, c); out.push(c); } else o.list.push(l);
+  }
+  return out.map(({ list, ...l }) => {
+    if (list.length === 1) return { ...l, positions: list[0].positions, indices: list[0].indices };
+    const positions = new Float32Array(list.reduce((a, x) => a + x.positions.length, 0)), indices = new Uint32Array(list.reduce((a, x) => a + x.indices.length, 0));
+    let v = 0, t = 0; for (const x of list) { positions.set(x.positions, 3 * v); for (let i = 0; i < x.indices.length; i++) indices[t + i] = x.indices[i] + v; v += x.positions.length / 3; t += x.indices.length; }
+    return { ...l, positions, indices };
+  });
+}
+
+const P1P = { printer: 'Bambu Lab P1P 0.4 nozzle', process: '0.20mm Standard @BBL P1P', filament: 'Bambu PLA Basic @BBL P1P', bed: 256 };
 
 const partName = (l) => l.name || (l.k > 0 ? `${l.id}-${l.k + 1}` : l.id);
 
@@ -53,13 +63,12 @@ export function filamentPlan(parts) {
  */
 export function write3mf(parts, meta = {}, opts = {}) {
   const flavor = opts.flavor || 'bambu';
-  const printer = PRINTERS[opts.printer] || PRINTERS.p1p;
+  const printer = opts.profile || P1P, bed = [].concat(printer.bed), half = [bed[0] / 2, (bed[1] || bed[0]) / 2];
   const { slots, slotOf } = filamentPlan(parts);
   const chunks = [];
   const push = (s) => chunks.push(strToU8(s));
   const assemblyId = parts.length + 2;
   const title = meta.title || 'Plastico';
-  const centre = (flavor === 'bambu' ? printer.bed : 256) / 2;
 
   push('<?xml version="1.0" encoding="UTF-8"?>\n' +
     '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"' +
@@ -93,7 +102,7 @@ export function write3mf(parts, meta = {}, opts = {}) {
   push(`  <object id="${assemblyId}" type="model" name="${esc(title)}">\n   <components>\n`);
   parts.forEach((l, k) => push(`    <component objectid="${k + 2}" transform="1 0 0 0 1 0 0 0 1 0 0 0"/>\n`));
   push('   </components>\n  </object>\n </resources>\n' +
-    ` <build>\n  <item objectid="${assemblyId}" transform="1 0 0 0 1 0 0 0 1 ${centre} ${centre} 0"${flavor === 'bambu' ? ' printable="1"' : ''}/>\n </build>\n</model>\n`);
+    ` <build>\n  <item objectid="${assemblyId}" transform="1 0 0 0 1 0 0 0 1 ${f(half[0])} ${f(half[1])} 0"${flavor === 'bambu' ? ' printable="1"' : ''}/>\n </build>\n</model>\n`);
 
   const files = {
     '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?>\n' +
@@ -118,7 +127,7 @@ export function write3mf(parts, meta = {}, opts = {}) {
   settings += '  </object>\n</config>\n';
   files['Metadata/model_settings.config'] = strToU8(settings);
 
-  if (flavor === 'bambu' && opts.filamentColors) {
+  if (flavor === 'bambu' && opts.filamentColors && printer.printer) {
     const n = slots.length;
     files['Metadata/project_settings.config'] = strToU8(JSON.stringify({
       from: 'project', name: 'project_settings', version: '02.00.00.00',
@@ -126,7 +135,7 @@ export function write3mf(parts, meta = {}, opts = {}) {
       filament_settings_id: Array(n).fill(printer.filament),
       filament_colour: slots.map((s) => s.color.toUpperCase()),
       filament_type: Array(n).fill('PLA'),
-      nozzle_diameter: ['0.4'],
+      nozzle_diameter: [printer.nozzle || '0.4'],
     }, null, 2));
   }
   return { bytes: zipSync(files, { level: 6 }), slots };

@@ -22,9 +22,12 @@ export class ContactShading {
       fragmentShader: COMMON + `
         uniform mat4 proj; uniform float radius; uniform vec2 px;
         void main() {
-          if (texture2D(tDepth, vUv).x > 0.99999) { gl_FragColor = vec4(1.0); return; }
-          vec3 p = at(vUv);
-          vec3 r = at(vUv + vec2(px.x, 0.0)) - p, l = p - at(vUv - vec2(px.x, 0.0)), u = at(vUv + vec2(0.0, px.y)) - p, d = p - at(vUv - vec2(0.0, px.y));
+          // this pass is coarser than the depth: its own centres fall between two pixels, where rounding goes either way
+          // and draws lines across the picture. So it first picks one pixel, then steps from it by whole pixels.
+          vec2 me = (floor(vUv / dpx + 0.25) + 0.5) * dpx;
+          if (texture2D(tDepth, me).x > 0.99999) { gl_FragColor = vec4(1.0); return; }
+          vec3 p = at(me);
+          vec3 r = at(me + vec2(px.x, 0.0)) - p, l = p - at(me - vec2(px.x, 0.0)), u = at(me + vec2(0.0, px.y)) - p, d = p - at(me - vec2(0.0, px.y));
           vec3 n = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(d.z) ? u : d));
           float reach = clamp(radius * proj[1][1] / -p.z * 0.5, 0.0, 0.16), sum = 0.0;
           vec2 g = floor(mod(gl_FragCoord.xy, 4.0)); float turn = mod(g.x * 5.0 + g.y * 11.0 + mod(g.x * g.y, 4.0) * 2.0, 16.0) / 16.0 * 6.2832;
@@ -32,7 +35,7 @@ export class ContactShading {
           for (int i = 0; i < 20; i++) {
             float f = (float(i) + 0.5) / 20.0, a = float(i) * 2.39996 + turn;
             vec2 o = vec2(cos(a) * proj[0][0] / proj[1][1], sin(a)) * reach * f;
-            vec3 v = at(vUv + o) - p; float len = length(v);
+            vec3 v = at(me + o) - p; float len = length(v);
             sum += max(0.0, dot(v, n) / (len + 1e-4) - 0.14) * smoothstep(1.0, 0.3, len / radius);
           }
           gl_FragColor = vec4(vec3(clamp(1.0 - sum / 20.0 * 2.1, 0.0, 1.0)), 1.0);

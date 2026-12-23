@@ -47,22 +47,12 @@
     <div id="readout" class="tag readoutTag" hidden></div>
     <div id="tip" class="tip" hidden></div>
     <div id="status" class="status" role="status" hidden>
-      <span class="spin" aria-hidden="true"></span><span id="statusText"></span>
+      <span class="spin" aria-hidden="true"></span><span id="statusText"></span><b id="statusPct"></b><i class="chipBar" aria-hidden="true"><i id="statusBar"></i></i>
       <button type="button" id="retry" data-i18n="retry" hidden></button>
     </div>
     <div id="loading" class="loading" role="status" hidden>
       <div class="loadCard">
-        <svg class="scene" viewBox="0 0 320 220" aria-hidden="true">
-          <ellipse class="ground" cx="160" cy="186" rx="128" ry="15"/>
-          <path class="side" d="M40 128 160 184 280 128V142L160 198 40 142Z"/><path class="top" d="M160 72 280 128 160 184 40 128Z"/>
-          <path class="p green" d="M160 72 218 99 147 132 89 105Z"/>
-          <path class="p street" d="M89 105 97 101 217 157 209 161Z"/><path class="p street" d="M218 99 226 103 106 159 98 155Z"/>
-          <g class="p block b1"><path class="l" d="M196 122V64L222 76V134Z"/><path class="r" d="M248 122V64L222 76V134Z"/><path class="t" d="M196 64 222 52 248 64 222 76Z"/></g>
-          <g class="p block b2"><path class="l" d="M134 162V136L160 148V174Z"/><path class="r" d="M186 162V136L160 148V174Z"/><path class="roof" d="M134 136 148 118 174 130 160 148Z"/><path class="roof dark" d="M160 148 174 130 186 136Z"/></g>
-          <g class="p block b3"><path class="l" d="M62 132V112L82 121V141Z"/><path class="r" d="M102 132V112L82 121V141Z"/><path class="t" d="M62 112 82 103 102 112 82 121Z"/></g>
-          <g class="p tree t1"><path d="M126 112V98"/><circle cx="126" cy="90" r="11"/></g><g class="p tree t2"><path d="M152 100V88"/><circle cx="152" cy="80" r="9"/></g><g class="p tree t3"><path d="M160 122V110"/><circle cx="160" cy="102" r="9"/></g>
-          <g class="p car"><path class="l" d="M120 143V137L132 131V137Z"/><path class="r" d="M120 143 113 140V134L120 137Z"/><path class="t" d="M113 134 125 128 132 131 120 137Z"/></g>
-        </svg>
+        <canvas class="scene" id="table" aria-hidden="true"></canvas>
         <p id="loadQuip" class="quip"></p>
         <h2 id="loadTitle"></h2>
         <p id="loadStage"></p>
@@ -138,7 +128,7 @@
     <details class="group" open>
       <summary><span data-i18n="sizeTitle"></span><em id="sizeSum"></em></summary>
       <label class="field"><span data-i18n="width"></span>
-        <div class="slider"><input id="widthMm" type="range" min="60" max="256" step="2" value="180"><output id="widthOut"></output></div>
+        <div class="slider"><input id="widthMm" type="range" min="60" max="400" step="1" value="180"><output id="widthOut"></output></div>
       </label>
       <div class="readout"><span data-i18n="depth"></span><b id="depthOut">–</b></div>
       <div class="readout"><span data-i18n="scale"></span><b id="scaleOut">–</b></div>
@@ -148,12 +138,13 @@
           <button type="button" data-kind="resin" data-i18n="kind_resin"></button>
         </div>
       </div>
-      <div class="pair">
-        <label class="field" id="nozzleField"><span data-i18n="nozzle"></span>
-          <select id="nozzle"><option value="0.2">0,2 mm</option><option value="0.4" selected>0,4 mm</option><option value="0.6">0,6 mm</option></select>
-        </label>
-        <label class="field"><span data-i18n="bed"></span><select id="bed"></select></label>
+      <label class="field"><span data-i18n="printerModel"></span><select id="printerModel"></select></label>
+      <div id="ownPrinter" class="own" hidden>
+        <label class="field"><span data-i18n="ownW"></span><input id="ownW" type="number" min="40" max="1000" step="0.1"></label>
+        <label class="field"><span data-i18n="ownD"></span><input id="ownD" type="number" min="40" max="1000" step="0.1"></label>
+        <label class="field"><span data-i18n="ownH"></span><input id="ownH" type="number" min="40" max="1000" step="0.1"></label>
       </div>
+      <label class="field" id="nozzleField"><span data-i18n="nozzle"></span><select id="nozzle"><option value="0.2">0,2 mm</option><option value="0.4" selected>0,4 mm</option><option value="0.6">0,6 mm</option></select></label>
       <ul id="advice" class="advice" aria-live="polite"></ul>
       <label class="field"><span data-i18n="detail"></span>
         <div class="slider"><input id="detail" type="range" min="-2" max="2" step="1" value="0" list="detailMarks"><output id="detailOut"></output></div>
@@ -234,16 +225,15 @@
       <div id="formats" class="radios">
         <label><input type="radio" name="fmt" value="bambu" checked><span data-i18n="fmt_bambu"></span></label>
         <label><input type="radio" name="fmt" value="standard"><span data-i18n="fmt_standard"></span></label>
+        <label><input type="radio" name="fmt" value="solid"><span data-i18n="fmt_solid"></span></label>
         <label><input type="radio" name="fmt" value="stl"><span data-i18n="fmt_stl"></span></label>
       </div>
     </div>
+    <p id="readyFor" class="ready"></p>
     <p id="fmtNote" class="note"></p>
     <div id="bambuOpts">
-      <label class="check"><input id="withColors" type="checkbox"><span data-i18n="withColors"></span></label>
-      <div id="printerBox" hidden>
-        <label class="field"><span data-i18n="printer"></span><select id="printer"></select></label>
-        <p class="note" data-i18n="withColorsNote"></p>
-      </div>
+      <label class="check"><input id="withColors" type="checkbox" checked><span data-i18n="withColors"></span></label>
+      <p class="note" id="printerBox"></p>
     </div>
     <label class="field"><span data-i18n="fileName"></span><input id="fileName" type="text" value="plastico"></label>
     <button type="button" id="download" class="primary" data-i18n="download" disabled></button>

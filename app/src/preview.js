@@ -176,12 +176,12 @@ export class Preview {
   renderMoving(now) {
     if (!this.shading) { this.render(); return; }
     // how fine the moving picture is follows what this computer manages: slow frames lower it, for good
-    const LEVELS = [1, 0.75, 0.55, 0.4], gap = now - (this.lastTurn || 0);
+    const LEVELS = [1, 0.5], gap = now - (this.lastTurn || 0);
     this.lastTurn = now;
-    if (this.level === undefined) this.level = this.renderer.getPixelRatio() > 1.5 ? 1 : 0;
+    if (this.level === undefined) this.level = 0;
     if (this.turning && gap < 400) {
       this.pace = this.pace === undefined ? gap : this.pace * 0.8 + gap * 0.2;
-      if (++this.paced > 8 && this.pace > 24 && this.level < LEVELS.length - 1) { this.level++; this.turning = false; }
+      if (++this.paced > 14 && this.pace > 30 && this.level < LEVELS.length - 1) { this.level++; this.turning = false; }
     }
     if (!this.turning) { this.turning = true; this.pace = undefined; this.paced = 0; this.shading.setQuality(LEVELS[this.level], 0.5); }
     this.render();
@@ -289,7 +289,7 @@ export class Preview {
               if (abs(flatN.z) > 0.5) {
                 float deep = wHas > 0.5 ? texture2D(wShore, (vWp.xy - wBox.xy) / wBox.zw).r : 0.3;
                 vec3 base = diffuseColor.rgb, near = mix(base, vec3(0.42, 0.62, 0.58), 0.40), far = base * vec3(0.36, 0.52, 0.62);
-                diffuseColor.rgb = mix(mix(near, base, smoothstep(0.0, 0.32, deep)), far, smoothstep(0.22, 1.0, deep));
+                diffuseColor.rgb = mix(mix(near, base, smoothstep(0.0, 0.16, deep)), far, smoothstep(0.10, 0.9, deep));
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.95, 0.93), 0.5 * wHas * (1.0 - smoothstep(0.0, 0.035, deep)));
                 vec2 q = vWp.xy * wLen; float px = length(fwidth(q));
                 mat2 r1 = mat2(0.8, 0.6, -0.6, 0.8), r2 = mat2(0.28, 0.96, -0.96, 0.28);
@@ -351,6 +351,9 @@ export class Preview {
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i; if (i) relax(k, k - 1, 1); if (j) { relax(k, k - nx, 1); if (i) relax(k, k - nx - 1, R2); if (i < nx - 1) relax(k, k - nx + 1, R2); } }
     for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) { const k = j * nx + i; if (i < nx - 1) relax(k, k + 1, 1); if (j < ny - 1) { relax(k, k + nx, 1); if (i) relax(k, k + nx - 1, R2); if (i < nx - 1) relax(k, k + nx + 1, R2); } }
     let most = 1; for (const v of D) if (v < far && v > most) most = v;
+    for (let round = 0; round < 3; round++) {                       // the ridge between two shores is an artefact: melt it
+      const B = D.slice(); for (let j = 2; j < ny - 2; j++) for (let i = 2; i < nx - 2; i++) { const k = j * nx + i; if (D[k] > 6) D[k] = (B[k] * 2 + B[k - 2] + B[k + 2] + B[k - 2 * nx] + B[k + 2 * nx]) / 6; }
+    }
     const reach = Math.max(6, Math.min(most, 0.3 * n)), F = new Uint16Array(nx * ny * 4), half = THREE.DataUtils.toHalfFloat, one = half(1);
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       let sum = 0, cnt = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < nx && y < ny) { sum += Math.min(D[y * nx + x], reach); cnt++; } }
@@ -409,6 +412,17 @@ export class Preview {
     this.updateLight();
     this.explode(this.explodeBy);
     if (first || !keepView) this.fit(); else this.render();
+  }
+
+  /** New colours for all the parts at once, and what is switched off disappears straight away. */
+  dress(parts, off = () => false) {
+    for (const l of parts) {
+      const m = this.group.getObjectByName(l.key); if (!m) continue;
+      const mats = [].concat(m.material); mats[0].color.set(l.color); m.visible = !off(l.id);
+      if (mats[1]) { mats[1].userData.glassOf = l.color; mats[1].color.copy(this.glassColor(l.color)); }
+    }
+    this.renderer.shadowMap.needsUpdate = true;
+    this.render();
   }
 
   setColor(key, color) {

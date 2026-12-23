@@ -146,7 +146,7 @@ export function parseOsm(elements, toXY) {
   const out = {
     buildings: [], parts: [], roads: [], roadAreas: [], footLines: [], footAreas: [], rails: [],
     lakes: [], riverAreas: [], riverLines: [], green: [], coast: [], trees: [], treeRows: [], parkings: [],
-    crossings: [], fountains: [], urban: [], furniture: [], piers: [], barriers: [], gates: [],
+    crossings: [], fountains: [], urban: [], furniture: [], piers: [], barriers: [], gates: [], ferries: [],
   };
   const proj = (g) => g.map((p) => toXY(p.lon, p.lat));
   const ringsOf = (el) => {
@@ -187,6 +187,7 @@ export function parseOsm(elements, toXY) {
       const kind = /^(fence|guard_rail|handrail)$/.test(t.barrier) ? 0 : /^(wall|retaining_wall|city_wall)$/.test(t.barrier) ? 1 : t.barrier === 'hedge' ? 2 : -1;
       if (kind >= 0) out.barriers.push({ line: proj(el.geometry), kind, id: el.id });
     }
+    if (t.route === 'ferry' && el.geometry && el.type === 'way') { out.ferries.push({ line: proj(el.geometry), id: el.id, name: t.name }); continue; }
     if (t.natural === 'coastline' && el.type === 'way' && el.geometry) { out.coast.push(el.geometry); continue; }
     if (t.natural === 'tree_row' && el.type === 'way' && el.geometry) { out.treeRows.push({ line: proj(el.geometry), id: el.id }); continue; }
     if (t['building:part'] && t['building:part'] !== 'no') {

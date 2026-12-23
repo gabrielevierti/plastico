@@ -278,7 +278,8 @@ export function placeTones(photo, roofs, onRoad, onWater) {
   const out = {};
   if (leaf.length > 80) {
     leaf.sort((a, b) => a[3] - b[3]); const part = (a, b) => midRgb(leaf.slice(Math.floor(leaf.length * a), Math.max(1, Math.floor(leaf.length * b))));
-    out.green = [lift(part(0.72, 1), 0.7), lift(part(0.4, 0.65), 0.7)]; out.trees = [lift(part(0.25, 0.55), 0.66), lift(part(0.05, 0.3), 0.68), '#5b4a3a'];
+    const leafy = (c) => { const g = c[1]; return [Math.max(g * 0.8, Math.min(g * 0.97, c[0])), g, Math.min(g * 0.7, c[2])]; };      // haze and shade turn leaves blue: on the table they would look like slate
+    out.green = [lift(leafy(part(0.72, 1)), 0.7), lift(leafy(part(0.4, 0.65)), 0.7)]; out.trees = [lift(leafy(part(0.25, 0.55)), 0.66), lift(leafy(part(0.05, 0.3)), 0.68), '#5b4a3a'];
   }
   if (bare.length > 80) out.terrain = [lift(blend(midRgb(bare), [168, 158, 140], 0.45), 0.6)];
   const road = pick(onRoad, 40), water = pick(onWater, 4);

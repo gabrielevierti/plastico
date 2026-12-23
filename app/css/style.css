@@ -3,7 +3,8 @@ body.app { --paper: #edf0ea; --card: #fff; --line: #dbe1d9; --field: #f5f7f3; --
   --shade: 0 1px 2px rgba(23, 53, 45, .06), 0 6px 20px rgba(23, 53, 45, .06); }
 body.app[data-step="2"] { --step: #e59a78; }
 body.app[data-step="3"] { --step: #8cbcd0; }
-body.app { height: 100vh; height: 100dvh; display: grid; grid-template: 66px minmax(0, 1fr) / 92px minmax(0, 1fr) 436px; grid-template-areas: "rail brand brand" "rail stage panel"; overflow: hidden; }
+html:has(body.app) { background: #edf0ea; }
+body.app { position: fixed; inset: 0; display: grid; grid-template: 66px minmax(0, 1fr) / 92px minmax(0, 1fr) 436px; grid-template-areas: "rail brand brand" "rail stage panel"; overflow: hidden; }
 
 .stage { grid-area: stage; position: relative; min-width: 0; min-height: 0; margin: 0 0 18px 18px; border-radius: 18px; overflow: hidden; background: #e3e7df; box-shadow: var(--shade); }
 .pane { position: absolute; inset: 0; overflow: hidden; }
@@ -45,7 +46,7 @@ body.app { height: 100vh; height: 100dvh; display: grid; grid-template: 66px min
 
 /* the model is being made: a small table where it grows, piece by piece */
 .loading { position: absolute; inset: 0; z-index: 3; display: grid; place-items: center; padding: 20px; overflow: auto; background: #e3e7df; }
-.loadCard { width: min(400px, 100%); display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; background: var(--card); padding: 22px 28px 24px; border-radius: 22px; box-shadow: 0 2px 4px rgba(23, 53, 45, .06), 0 18px 50px rgba(23, 53, 45, .14); }
+.loadCard { width: min(440px, 100%); display: flex; flex-direction: column; align-items: center; gap: 8px; text-align: center; background: var(--card); padding: 22px 28px 24px; border-radius: 22px; box-shadow: 0 2px 4px rgba(23, 53, 45, .06), 0 18px 50px rgba(23, 53, 45, .14); }
 .loadCard h2 { font-size: 23px; font-weight: 800; }
 .loadCard p { margin: 0; }
 .quip { font-weight: 600; }
@@ -55,21 +56,7 @@ body.app { height: 100vh; height: 100dvh; display: grid; grid-template: 66px min
 #loadCancel { width: 100%; margin-top: 8px; }
 .bar { width: 100%; height: 9px; background: var(--paper); border-radius: 9px; overflow: hidden; margin: 6px 0 2px; }
 .bar i { display: block; height: 100%; width: 4%; background: var(--mat); border-radius: 9px; transition: width .5s ease-out; }
-.scene { width: 100%; max-width: 330px; height: auto; margin: -8px 0 2px; overflow: visible; }
-.scene .ground { fill: #e6eae3; } .scene .side { fill: #c9a77a; } .scene .top { fill: #eee5d2; }
-.scene .green { fill: #a8b98a; } .scene .street { fill: #6c777b; }
-.scene .l { fill: #e0c9a4; } .scene .r { fill: #c5a679; } .scene .t { fill: #f3ead6; }
-.scene .roof { fill: #c07a5c; } .scene .roof.dark { fill: #a9644a; }
-.scene .tree path { stroke: #6f5a45; stroke-width: 4; } .scene .tree circle { fill: #6f8c5a; } .scene .t2 circle { fill: #567549; }
-.scene .car .l { fill: #b8453a; } .scene .car .r { fill: #8f3027; } .scene .car .t { fill: #d9695c; }
-.scene .p { opacity: 0; transform: translateY(-16px); transition: opacity .35s, transform .5s cubic-bezier(.3, 1.4, .5, 1); }
-.loading:not([data-grown="0"]) .green,
-.loading:is([data-grown="2"], [data-grown="3"], [data-grown="4"], [data-grown="5"], [data-grown="6"]) .street,
-.loading:is([data-grown="3"], [data-grown="4"], [data-grown="5"], [data-grown="6"]) .b1,
-.loading:is([data-grown="4"], [data-grown="5"], [data-grown="6"]) :is(.b2, .b3),
-.loading:is([data-grown="5"], [data-grown="6"]) .tree,
-.loading[data-grown="6"] .car { opacity: 1; transform: none; }
-.scene .t2 { transition-delay: .12s; } .scene .t3 { transition-delay: .24s; } .scene .b3 { transition-delay: .15s; }
+.scene { width: 100%; height: 236px; margin: -6px 0 0; display: block; }
 .loading.failed .scene { opacity: .45; }
 #loadError { display: flex; flex-direction: column; gap: 12px; align-items: center; }
 #loadError .row { justify-content: center; }
@@ -198,13 +185,13 @@ body.app button.primary:hover:not(:disabled) { filter: brightness(1.05); backgro
 .brand .lang { border: 0; background: #dfe5dc; border-radius: 11px; padding: 3px; } .brand .lang button { border-radius: 8px; padding: 5px 11px; } .brand .lang button[aria-pressed="true"] { background: #fff; color: var(--ink); }
 
 @media (max-width: 900px) {
-  body.app { grid-template: 58px 48vh auto auto / 1fr; grid-template-areas: "brand" "stage" "rail" "panel"; height: auto; min-height: 100dvh; overflow: auto; }
+  body.app { position: static; grid-template: 58px 48vh auto auto / 1fr; grid-template-areas: "brand" "stage" "rail" "panel"; height: auto; min-height: 100dvh; overflow: auto; }
   .stage { margin: 0 10px; }
   .steps { flex-direction: row; justify-content: center; padding: 8px; margin: 10px 10px 0; border-radius: 16px; position: sticky; top: 6px; z-index: 5; }
   .steps button { flex: 1; flex-direction: row; justify-content: center; } .steps svg { width: 24px; height: 24px; }
   .panel { margin: 10px; overflow: visible; }
   .hint { font-size: 12.5px; max-width: calc(100% - 24px); top: 8px; }
-  .loadCard { padding: 12px 18px 16px; } .scene { max-width: 190px; }
+  .loadCard { padding: 12px 18px 16px; } .scene { height: 150px; }
 }
 
 .pair { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; }
@@ -215,3 +202,9 @@ body.app button.primary:hover:not(:disabled) { filter: brightness(1.05); backgro
 .advice li.is-tip { background: var(--warn-bg); }
 .advice button { padding: 3px 10px; font-size: 12.5px; }
 #refreshOsm { margin-top: 10px; }
+
+.status { overflow: hidden; } .status b { font-variant-numeric: tabular-nums; min-width: 3.2em; text-align: right; }
+.chipBar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--paper); } .chipBar i { display: block; height: 100%; width: 0; background: var(--mat); transition: width .35s ease-out; }
+.status.bad .chipBar, .status.bad b { display: none; }
+.own { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.ready { font-weight: 600; }

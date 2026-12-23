@@ -4,8 +4,8 @@
 
 import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing } from './geo.js';
 import { parseOsm, stitch, buildingInfo, nearestColor, hash } from './osm.js';
-import { planStreets, lotBays, pavedWidth } from './streets.js';
-import { vegetation, roofLook, coarser, leanOf, findCars, placeTones, lift } from './aerial.js';
+import { planStreets, lotBays, pavedWidth, measureLine, along } from './streets.js';
+import { vegetation, roofLook, coarser, leanOf, findCars, placeTones, lift, mainColours } from './aerial.js';
 import { seaPolygons } from './coast.js';
 import { roadMarkings, windowBoxes, boxesSolid, hipRoof, streetFurniture, parkingBays, placeBoats, boatSolids } from './detail.js';
 
@@ -28,7 +28,8 @@ export const DEFAULTS = {
   waves: false,          // lakes and sea printed with low waves instead of flat
   facade: 'floors',      // 'plain', 'floors' (a fine groove at every storey) or 'windows' (invented openings)
   photo: true,           // roofs, lawns, trees and cars from the aerial photo, when one is given
-  tones: false,          // the colours of the place itself, read from the photo, instead of the palette
+  mono: false,           // one colour for everything: steps between layers stay marked at every scale
+  engrave: null,         // cut the road markings instead of inlaying them; null = when they share the road's colour
   traffic: false,        // invented cars, buses and trams on top of the ones the photo shows
   roofDetails: true,     // parapets and rooftop volumes on flat roofs, at close scales
   layers: {
@@ -46,14 +47,15 @@ export const DEFAULTS = {
     roofs: { on: true, colors: ['#ae6148', '#a3a9a8', '#ebe3d1', '#69747a'] },
     trees: { on: true, colors: ['#718e59', '#55764a', '#705a43'] },
     barriers: { on: true, colors: ['#74797a', '#cfc8ba', '#6f8258'] },
+    ferries: { on: true, colors: ['#eef3f1'] },
     vehicles: { on: true, colors: ['#e6e5e1', '#8d9093', '#45484c', '#9c3b33', '#3c5a78'] },
     furniture: { on: false, colors: ['#5a5d60', '#9c4a3c'] },
     boats: { on: false, colors: ['#ecebe6', '#a88d70'] },
   },
 };
 
-export const LAYER_ORDER = ['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'barriers', 'vehicles', 'furniture', 'boats'];
-export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 6, trees: 3, barriers: 3, vehicles: 5, furniture: 2, boats: 2 };
+export const LAYER_ORDER = ['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'barriers', 'ferries', 'vehicles', 'furniture', 'boats'];
+export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 6, trees: 3, barriers: 3, ferries: 1, vehicles: 5, furniture: 2, boats: 2 };
 
 export const DETAIL_FACTORS = [0.5, 0.7, 1, 1.45, 2.1];
 /** How much finer than a 0.4 mm nozzle this printer draws (1 = 0.4 mm nozzle, 0.5 = resin or a 0.2 mm nozzle). */
@@ -242,6 +244,23 @@ const PITCHED = new Set(['gabled', 'gambrel', 'half-hipped', 'saltbox', 'hipped'
  *   dem.data is elevation in metres, row 0 = south edge, covering bbox exactly.
  * @param progress (key) => void
  */
+/** A light drawing of the place, for the card people look at while the model is made. Coordinates over the width, centre 0. */
+function sketchOf(feats, dem, W, H, s, P) {
+  const q = (p) => [Math.round(p[0] / W * 1e4) / 1e4, Math.round(p[1] / W * 1e4) / 1e4], box = (r) => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (const p of r) { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c = Math.min(c, p[1]); d = Math.max(d, p[1]); } return [a, b, c, d]; };
+  const seen = (r) => { const b = box(r); return b[1] > -W / 2 && b[0] < W / 2 && b[3] > -H / 2 && b[2] < H / 2; };
+  const size = (r) => { const b = box(r); return (b[1] - b[0]) * (b[3] - b[2]); };
+  const rings = (list, n, tol) => list.map((f) => ({ r: f.rings.filter((x) => x.length > 2), k: f.kind || 0, a: size(f.rings[0]) })).filter((f) => f.r.length && seen(f.r[0])).sort((a, b) => b.a - a.a).slice(0, n).map((f) => ({ k: f.k, r: f.r.slice(0, 12).map((x) => simplifyLine(x.length > 700 ? x.filter((_, i) => i % Math.ceil(x.length / 700) === 0) : x, tol).map(q)) }));
+  const roads = feats.roads.filter((f) => seen(f.line)).map((f) => ({ f, l: lineLength(f.line) * (1 + f.rank) })).sort((a, b) => b.l - a.l).slice(0, 320).map(({ f }) => ({ w: Math.max(0.004, f.width * s / W), l: simplifyLine(f.line, W / 350).map(q) }));
+  const buildings = feats.buildings.filter((b) => seen(b.rings[0])).map((b) => ({ b, a: size(b.rings[0]) })).sort((x, y) => y.a - x.a).slice(0, 520).map(({ b, a }) => { const i = buildingInfo(b, P.levelHeightM, false, a / (s * s)); return { h: i.h * s / W, c: i.wall, r: simplifyLine(b.rings[0], W / 400).map(q) }; });
+  const all = feats.trees.concat(feats.seenTrees || []), trees = all.filter((_, i) => i % Math.max(1, Math.ceil(all.length / 260)) === 0).map((t) => q(t.p)), n = 28, z = [];
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z.push(dem(i / (n - 1), j / (n - 1)));
+  const lo = Math.min(...z), named = (l) => { const f = l.filter((x) => x.name && seen(x.rings[0])).sort((x, y) => size(y.rings[0]) - size(x.rings[0]))[0]; return f ? f.name : ''; };
+  return { ratio: H / W, drop: Math.round(Math.max(...z) - lo), n, z: z.map((v) => (v - lo) * s * P.zExag / W), water: rings(feats.lakes, 30, W / 500), rivers: feats.riverLines.slice(0, 60).map((f) => simplifyLine(f.line, W / 350).map(q)), green: rings(feats.green, 90, W / 300), roads, buildings, trees, sea: feats.coast.length > 0,
+    ferries: feats.ferries.slice(0, 40).map((f) => simplifyLine(f.line, W / 300).map(q)), rails: feats.rails.filter((f) => seen(f.line)).slice(0, 80).map((f) => simplifyLine(f.line, W / 350).map(q)),
+    name: { water: named(feats.lakes), green: named(feats.green) }, count: { buildings: feats.buildings.length, trees: all.length, roads: feats.roads.length, rails: feats.rails.length } };
+}
+const elevOf = (dem) => (u, v) => dem.data[Math.min(dem.ny - 1, Math.round(v * (dem.ny - 1))) * dem.nx + Math.min(dem.nx - 1, Math.round(u * (dem.nx - 1)))] || 0;
+
 export function buildModel(M, input, progress = () => {}) {
   const P = JSON.parse(JSON.stringify(DEFAULTS));
   mergeParams(P, input.params || {});
@@ -251,12 +270,18 @@ export function buildModel(M, input, progress = () => {}) {
   const W = P.widthMm, H = proj.heightM * s;
   const toXY = (lon, lat) => { const m = proj.toM(lon, lat); return [m[0] * s, m[1] * s]; };
   const L = P.layers;
+  const sorts = {};     // roofs, walls: the kinds found, each with the colour it would like
   const on = (id) => L[id] && L[id].on;
   const fine = fineness(P.printer, P.nozzle), resin = fine < 0.75;
   P.minFeatureMm *= fine < 1 ? Math.max(0.4, fine * 0.8) : fine;
   P.minRoadMm *= fine;
   const lod = detailFor(s, fine, P.detail);
   const pick = (id, ideal) => nearestColor(L[id].colors, ideal);
+  // The steps between layers are set for a street seen close. Further away the same step would be a trench or a cliff:
+  // it shrinks with the scale, down to what a layer of the print can still show.
+  const near = P.mono ? 1 : Math.min(1, s / 0.3), least = resin ? 0.05 : 0.08;
+  const stepOf = (v) => (v === 0 ? 0 : Math.sign(v) * Math.min(Math.abs(v), Math.max(Math.abs(v) * near, least)));
+  for (const q of Object.values(L)) if (q.raise !== undefined) q.raise = stepOf(q.raise);
 
   // ---- terrain ---------------------------------------------------------------
   progress('terrain');
@@ -269,11 +294,12 @@ export function buildModel(M, input, progress = () => {}) {
   if (photo) {
     const soft = coarser(photo, proj.widthM / photo.nx, 0.5);      // leaves need no finer pixels
     const back2 = (p) => [p[0] / soft.nx * W - W / 2, p[1] / soft.ny * H - H / 2];
-    const seen = vegetation(soft, proj.widthM / soft.nx, Math.max(40, 3 * fine / (s * s)), Math.max(0.5, 0.12 / s));
+    const seen = vegetation(soft, proj.widthM / soft.nx, Math.max(40, 6 * fine / (s * s)), Math.max(0.5, 0.2 / s));
     if (seen.lawns.length) feats.green.push({ rings: seen.lawns.map((r) => r.map(back2)), kind: 0, trees: false, id: 1, photo: true });
     if (!lod.trees && seen.canopy.length) feats.green.push({ rings: seen.canopy.map((r) => r.map(back2)), kind: 1, trees: false, id: 2, photo: true });
     feats.seenTrees = seen.trees.map((t) => ({ p: back2(t.p), r: t.r }));
   }
+  if (input.sketch) progress('sketch', sketchOf(feats, elevOf(input.dem), W, H, s, P));
   const hasCoast = feats.coast.length > 0;
   let eMin = Infinity, eMax = -Infinity;
   for (let i = 0; i < elev.length; i++) {
@@ -303,8 +329,7 @@ export function buildModel(M, input, progress = () => {}) {
     return looks.get(b.id);
   };
   let tones = null;
-  if (P.tones && photo) {
-    const roofs = feats.buildings.map((b) => ({ look: lookOf(b), area: ringArea(b.rings[0]) / (s * s) })).filter((x) => x.look).map((x) => ({ color: x.look.color, area: x.area }));
+  if (photo) {
     const onRoad = feats.roads.filter((q) => q.rank > 0 || q.kerb).flatMap((q) => q.line.slice(1).flatMap((p, i) => [0.2, 0.5, 0.8].map((t) => toPx([q.line[i][0] + (p[0] - q.line[i][0]) * t, q.line[i][1] + (p[1] - q.line[i][1]) * t]))));
     const onWater = [], wet = feats.lakes.filter((f) => !f.basin);
     if (wet.length) for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) {
@@ -312,8 +337,7 @@ export function buildModel(M, input, progress = () => {}) {
       for (const f of wet) for (const ring of f.rings) for (let a = 0, b = ring.length - 1; a < ring.length; b = a++) if ((ring[a][1] > p[1]) !== (ring[b][1] > p[1]) && p[0] < (ring[b][0] - ring[a][0]) * (p[1] - ring[a][1]) / (ring[b][1] - ring[a][1]) + ring[a][0]) odd = !odd;
       if (odd) onWater.push(toPx(p));
     }
-    tones = placeTones(photo, roofs, onRoad, onWater);
-    for (const [id, colors] of Object.entries(tones)) L[id].colors = colors.slice(0, MAX_COLORS[id]);
+    tones = placeTones(photo, [], onRoad, onWater);
   }
   let seenCars = [], streets = null;
   const parked = [];
@@ -426,7 +450,7 @@ export function buildModel(M, input, progress = () => {}) {
   // Every lake is given its level here, and the ground under it is evened out just above
   // that level. Piers and embankments that follow the ground then lie low over the water,
   // however roughly the elevation data draws the shore.
-  const deck = Math.max(0.35, Math.min(1, 0.9 * s));
+  const deck = Math.max(resin ? 0.08 : 0.12, Math.min(1, 0.9 * s));
   for (const f of feats.lakes) {
     const shore = [];
     for (const ring of f.rings) for (const p of ring) {
@@ -535,7 +559,7 @@ export function buildModel(M, input, progress = () => {}) {
     }
     // Walls and wings too thin to print are thickened when they are long enough
     // to matter (a castle wall), and dropped when they are specks (a shed).
-    const r = P.minFeatureMm / 2, solid = [], thin = [];
+    const r = P.minFeatureMm / 2, solid = [], thin = [], tiny = [];
     const every = outlines.concat(parts);
     // A building the edge of the model cuts through keeps the part inside, unless that part is
     // only a slice: a lone strip of wall standing at the edge is worse than no building.
@@ -567,13 +591,30 @@ export function buildModel(M, input, progress = () => {}) {
       if (a >= 0.5 && Math.max(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) >= 2.5) {
         b.xs = xs.offset(0.28, 'Miter');
         thin.push(b); buildings.push(b);
-      } else tooSmall++;
+      } else if (s < 0.14 && a > 0) tiny.push(b); else tooSmall++;
     }
     const polys = [];
     for (const b of solid) for (const p of b.xs.toPolygons()) polys.push(p);
     let all = polys.length ? M.CrossSection.nonZero(polys) : null;
     if (all) all = all.offset(-r, 'Miter').offset(r, 'Miter').intersect(all);
     for (const b of thin) all = join(all, b.xs);
+    if (tiny.length) {
+      // houses too small to print one by one stand together as blocks, as on any small-scale model
+      const c = 0.32 * fine, ps = []; for (const b of tiny) for (const p of b.xs.toPolygons()) ps.push(p);
+      let mass = M.CrossSection.nonZero(ps).offset(c, 'Miter').offset(-c * 0.75, 'Miter');
+      if (all) mass = mass.subtract(all.offset(0.15 * fine, 'Miter'));
+      mass = clip(mass.offset(-r * 0.7, 'Miter').offset(r * 0.7, 'Miter'));
+      const mids = tiny.map((b) => centroid(b.rings[0])), used = new Set();
+      if (!empty(mass)) for (const piece of mass.decompose()) {
+        if (piece.area() < 1.1 * fine * fine) continue;
+        const rings = piece.toPolygons().sort((p, q) => Math.abs(signedArea(q)) - Math.abs(signedArea(p))), hold = inside(piece.offset(c, 'Miter'), mids);
+        let h = 0, w = 0, top = null; tiny.forEach((b, i) => { if (!hold[i] || used.has(i)) return; used.add(i); const a = b.xs.area(), v = buildingInfo(b, P.levelHeightM, false, a / (s * s)).h; h += v * a; w += a; if (!top || a > top.xs.area()) top = b; });
+        if (!w) continue;
+        const b = { rings, xs: piece, id: top.id, block: true, tags: { building: 'yes', height: String(Math.max(h / w, 0.42 * Math.sqrt(fine) / (s * P.buildingScale))), 'roof:shape': 'flat' } };
+        buildings.push(b); all = join(all, piece);
+      }
+      tooSmall += tiny.length - used.size;
+    }
     bXS = clip(all);
     if (empty(bXS)) { bXS = null; if (feats.buildings.length) warnings.push('buildingsTooSmall'); }
   }
@@ -656,7 +697,7 @@ export function buildModel(M, input, progress = () => {}) {
     }
   }
   // With the same colour as the road (one filament, or a model to paint) the markings are engraved instead.
-  const engrave = !!markXS && L.markings.colors[0].toLowerCase() === L.roads.colors[0].toLowerCase();
+  const engrave = !!markXS && (P.engrave ?? L.markings.colors[0].toLowerCase() === L.roads.colors[0].toLowerCase());
   if (markXS && !engrave) roadXS = roadXS.subtract(markXS);
 
   let pathXS = null;
@@ -743,6 +784,13 @@ export function buildModel(M, input, progress = () => {}) {
     riverXS = minus(clip(join(strokeAll(lines, (f) => f.w), unionAreas(feats.riverAreas))), bXS, tracksXS, roadXS, markXS, pathXS, seaXS, lakeXS);
   }
 
+  // far away, lawns and woods are drawn as calm patches: no holes, no crumbs
+  const calm = (xs) => {
+    if (!xs || s >= 0.14) return xs;
+    const c = 0.22 * fine, least2 = 2.2 * fine; xs = xs.offset(c, 'Round').offset(-2 * c, 'Round').offset(c, 'Round').simplify(0.03);
+    const keep2 = xs.toPolygons().filter((q) => Math.abs(signedArea(q)) > least2);
+    return keep2.length ? M.CrossSection.evenOdd(keep2) : null;
+  };
   const taken = [bXS, tracksXS, roadXS, markXS, pathXS, barrierAll, seaXS, lakeXS, riverXS];
   const greenXS = [];
   let greenAll = null;
@@ -752,7 +800,7 @@ export function buildModel(M, input, progress = () => {}) {
     for (const kind of [1, 0]) {
       const k = Math.min(kind, n - 1);
       for (const f of feats.green) if (f.kind === kind && f.name) names.push({ name: f.name, ring: f.rings[0], kind: 'green' });
-      const xs = tidy(minus(clip(unionAreas(feats.green.filter((f) => f.kind === kind))), ...taken, greenAll));
+      const xs = tidy(minus(clip(calm(unionAreas(feats.green.filter((f) => f.kind === kind)))), ...taken, greenAll), (s < 0.14 ? 0.24 : 0.18) * fine);
       if (empty(xs)) continue;
       greenXS[k] = join(greenXS[k], xs);
       greenAll = join(greenAll, xs);
@@ -763,7 +811,7 @@ export function buildModel(M, input, progress = () => {}) {
   if (on('urban') && !bXS && feats.urban.length) urbanXS = tidy(minus(clip(unionAreas(feats.urban)), ...taken, greenAll), 0.25);
 
   // ---- 3D --------------------------------------------------------------------
-  const solids = {};
+  const solids = {}, stats0 = {};
   const cuts = [];
   const shifted = new Map();
   const T = (dz) => {
@@ -820,24 +868,65 @@ export function buildModel(M, input, progress = () => {}) {
   barrierXS.forEach((xs, kind) => drape('barriers#' + Math.min(kind, L.barriers.colors.length - 1), xs, Math.max([1.6, 1.8, 1.4][kind] * s, 0.8 * fine)));
   drape('barriers#0', gateXS, Math.max(1.2 * s, 0.6 * fine));
   const ballast = L.rails.colors.length > 1 ? 'rails#1' : 'rails#0';
-  drape(ballast, bedXS, 0.2);
-  drape('rails#0', railXS, 0.4);
-  drape('rails#0', tramRailXS, L.roads.raise + 0.2);
+  drape(ballast, bedXS, stepOf(0.2));
+  drape('rails#0', railXS, stepOf(0.4));
+  drape('rails#0', tramRailXS, L.roads.raise + stepOf(0.2));
   progress('water');
   flat('water#0', lakes);
   if (!empty(seaXS)) {
     flat('sea#0', [{ xs: seaXS, level: seaLevel }]);
   }
+  // the ferry routes: dashes laid into the water. Where many boats share a way, one line stands for all
+  if (on('ferries') && feats.ferries.length) {
+    const lw = Math.max(0.36 * fine, 0.22), dash = Math.max(lw * 3.4, 14 * s), apart2 = lw * 4.5, cells = new Map(), count = { n: 0 }, ck = (x, y) => Math.floor(x / apart2) + ':' + Math.floor(y / apart2), quads = [];
+    const free = (p, own) => { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (const q of cells.get(ck(p[0] + a * apart2, p[1] + b * apart2)) || []) if (q[2] !== own && Math.hypot(q[0] - p[0], q[1] - p[1]) < apart2) return false; return true; };
+    feats.ferries.slice().sort((a, b) => lineLength(b.line) - lineLength(a.line)).forEach((f, own) => {
+      const m = measureLine(simplifyLine(f.line, 0.05)); if (m.length < dash * 3) return;
+      for (let d = dash * 0.5; d + dash < m.length && quads.length < 2500; d += dash * 2) {
+        const a = along(m, d), b = along(m, d + dash), c = along(m, d + dash / 2);
+        if (Math.abs(c.p[0]) > W / 2 || Math.abs(c.p[1]) > H / 2 || ![a, b, c].every((q) => free(q.p, own))) continue;
+        for (const q of [a, b, c]) { const k = ck(q.p[0], q.p[1]); if (!cells.has(k)) cells.set(k, []); cells.get(k).push([q.p[0], q.p[1], own]); }
+        const poly = []; strokePolys([a.p, c.p, b.p], lw / 2, poly); quads.push(...poly); count.n++;
+      }
+    });
+    const lanes = quads.length ? M.CrossSection.nonZero(quads) : null, made = [];
+    for (const [key, xs, level] of [['water#0', null, 0], ['sea#0', seaXS, seaLevel]]) {
+      if (!lanes || !solids[key]) continue;
+      for (const body of key === 'sea#0' ? [{ xs, level }] : lakes.filter((q) => !q.still)) {
+        const bits = lanes.intersect(body.xs.offset(-lw * 1.5, 'Miter')); if (empty(bits)) continue;
+        const inlay = prism(bits, body.level - Math.min(0.5, P.waterDepthMm * 0.6), body.level + (P.mono ? 0.2 : 0));
+        solids[key] = bake(solids[key].subtract(prism(bits, body.level - Math.min(0.5, P.waterDepthMm * 0.6), body.level + 1))); made.push(inlay);
+      }
+    }
+    if (made.length) { solids['ferries#0'] = bake(M.Manifold.union(made)); stats0.ferries = count.n; }
+  }
 
   // ---- buildings ---------------------------------------------------------------
-  const stats = { buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0, looked: 0 };
+  const stats = { ...stats0, buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0, looked: 0 };
   const glassIds = new Set();
   let proudAll = null;               // balconies and cornices: on a slope they can reach into a bank beside the wall
   let buildingsAll = null;
   if (bXS) {
     progress('buildings');
+    // What the buildings are like comes first, their colours later: walls and roofs are sorted into a few kinds,
+    // and a palette is laid over the kinds. Changing colours then never means making the model again.
+    for (const b of buildings) {
+      const area = b.xs.area() / (s * s), look = lookOf(b), i = b.info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes, area, look);
+      b.areaM2 = area; if (look) stats.looked++;
+      const tagged = b.tags['roof:colour'] || b.tags['roof:color'];
+      i.tone = look && !tagged ? lift(rgbOf(look.color), 0.84) : i.roofColor; i.clay = i.shape !== 'flat' && !tagged && (!look || look.tiled > 0.34);
+    }
+    const sorted = (list, of, k) => mainColours(list.map((b) => ({ rgb: rgbOf(of(b.info)), w: Math.max(0.2, b.areaM2 / 150) })), k).map((c) => hexOf(c));
+    if (P.mono) sorts.buildings = [{ ideal: L.buildings.colors[0] }];
+    else sorts.buildings = sorted(buildings, (i) => i.wall, 6).map((ideal) => ({ ideal }));
+    if (P.mono) sorts.roofs = [{ ideal: L.roofs.colors[0] }];
+    else sorts.roofs = [...sorted(buildings.filter((b) => b.info.clay), (i) => i.tone, 3).map((tone) => ({ tone, ideal: '#ae6148', clay: true })), ...sorted(buildings.filter((b) => !b.info.clay), (i) => i.tone, 5).map((tone) => ({ tone, ideal: tone }))];
+    if (!sorts.roofs.length) sorts.roofs.push({ ideal: '#a3a9a8' });
+    L.buildings.colors = sorts.buildings.map((q) => q.ideal);
+    const roofKind = (i) => { const own = sorts.roofs.map((q, k) => k).filter((k) => !!sorts.roofs[k].clay === i.clay); return (own.length ? own[nearestColor(own.map((k) => sorts.roofs[k].tone || sorts.roofs[k].ideal), i.tone)] : 0); };
     const walls = L.buildings.colors.map(() => []);
     const roofsOn = on('roofs');
+    if (roofsOn) L.roofs.colors = sorts.roofs.map((q) => q.ideal);
     const tops = roofsOn ? L.roofs.colors.map(() => []) : null;
     const clear = [];
     const hScale = s * P.buildingScale;
@@ -860,17 +949,14 @@ export function buildModel(M, input, progress = () => {}) {
       for (const p of ring) { const g = grid.at(p[0], p[1]); gSum += g; if (g < gMin) gMin = g; if (g > gMax) gMax = g; }
       const ground = gSum / ring.length;
       const areaHere = xs.area() / (s * s);
-      const look = lookOf(b);
-      if (look) stats.looked++;
-      const info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes, areaHere, look);
-      if (tones && look && !b.tags['roof:colour']) info.roofColor = lift([1, 3, 5].map((i) => parseInt(look.color.slice(i, i + 2), 16)), 0.84);
+      const info = b.info;
       // On a slope a building must still stand clear of the ground on its uphill side.
       const top = Math.max(ground + info.h * hScale, gMax + 0.55 * info.h * hScale);
       if (top - ground < 0.3) continue;
       const bottom = info.min > 0 ? ground + info.min * hScale : Math.max(0.2, gMin - P.embedMm);
       const wallK = pick('buildings', info.wall);
       const wallList = walls[wallK];
-      const roofList = roofsOn ? tops[pick('roofs', info.roofColor)] : wallList;
+      const roofList = roofsOn ? tops[roofKind(info)] : wallList;
       let wallTop = top;
       let shapedRoof = false;
 
@@ -930,8 +1016,9 @@ export function buildModel(M, input, progress = () => {}) {
             });
           }
         } else {
-          roofList.push(prism(xs, top - 0.4, top));
-          wallTop = top - 0.4;
+          const cap = Math.min(0.4, Math.max(resin ? 0.1 : 0.16, (top - bottom) * 0.12));      // the colour of the roof, not a hat
+          roofList.push(prism(xs, top - cap, top));
+          wallTop = top - cap;
         }
       }
       if (wallTop - bottom > 0.01) wallList.push(prism(xs, bottom, wallTop));
@@ -1044,7 +1131,7 @@ export function buildModel(M, input, progress = () => {}) {
     let keep = pts.filter((t, i) => !free[i] && inFrame[i]);
     if (keep.length > 3000) keep = keep.sort((a, b) => hash(a.seed * 9973) - hash(b.seed * 9973)).slice(0, 3000);
     const groups = L.trees.colors.map(() => []);
-    const close = s / fine >= 0.35, segs = keep.length > 1500 ? 8 : keep.length > 350 ? 16 : 28;
+    const close = s / fine >= 0.35, segs = keep.length > 1500 ? (close ? 8 : 12) : keep.length > 350 ? 16 : 28;
     // crowns: broad, a little uneven, never the same way twice; a trunk only where it can be seen and printed
     const crowns = [1, 2, 3, 4].map((q) => bake(M.Manifold.sphere(1, segs).warp((v) => {
       const n = 1 + 0.10 * Math.sin(v[0] * 3.1 + q * 1.7) * Math.cos(v[1] * 2.7 - q) + 0.07 * Math.sin(v[2] * 4.3 + v[0] * 2 + q * 2.3) + 0.05 * Math.sin(v[1] * 6.1 + v[2] * 3 + q);
@@ -1055,7 +1142,7 @@ export function buildModel(M, input, progress = () => {}) {
     for (const t of keep) {
       const r = Math.max((t.size || 2.3 + 1.9 * t.seed) * s, 0.55 * fine), g = grid.at(t.p[0], t.p[1]);
       const k = L.trees.colors.length > 1 && (t.conifer || t.wood || t.seed > 0.72) ? 1 : 0;
-      const lift = close ? r * 0.55 : 0, zc = g + lift + r * 0.45;
+      const lift = close ? r * 0.55 : 0, tilt = close ? 0 : Math.min(1.2, Math.hypot(grid.at(t.p[0] + r, t.p[1]) - grid.at(t.p[0] - r, t.p[1]), grid.at(t.p[0], t.p[1] + r) - grid.at(t.p[0], t.p[1] - r)) / (2 * r)), zc = g + lift + r * (close ? 0.45 : 0.48 + 0.26 * tilt);      // on a steep bank half the crown would sink into the hill
       if (close) groups[woodK < 0 ? k : woodK].push(trunk.scale([Math.max(0.17 * r, 0.4 * fine), Math.max(0.17 * r, 0.4 * fine), lift + r * 0.3 + 0.4]).translate(t.p[0], t.p[1], g - 0.4));
       groups[k].push(t.conifer ? cone.scale([r * 0.75, r * 0.75, r * 2.6]).translate(t.p[0], t.p[1], g + lift - 0.3)
         : crowns[Math.floor(t.seed * 997) % 4].scale([r, r, r]).rotate(0, 0, t.seed * 360).translate(t.p[0], t.p[1], zc));
@@ -1277,7 +1364,7 @@ export function buildModel(M, input, progress = () => {}) {
   if (props) {
     // trees and cars stand in the ground: take their volume out of whatever is under them
     for (const key of Object.keys(solids)) {
-      if (/^(green|urban|roads|paths|markings|barriers|rails|water|rivers|sea)#/.test(key)) solids[key] = bake(solids[key].subtract(props));
+      if (/^(green|urban|roads|paths|markings|barriers|ferries|rails|water|rivers|sea)#/.test(key)) solids[key] = bake(solids[key].subtract(props));
     }
     cuts.push(props);
   }
@@ -1329,6 +1416,7 @@ export function buildModel(M, input, progress = () => {}) {
       }
       layers.push({
         id, k, key: id + '#' + k, color: L[id].colors[Math.min(k, L[id].colors.length - 1)],
+        ideal: sorts[id] ? sorts[id][k].ideal : id === 'vehicles' ? L[id].colors[k] : null, tone: sorts[id] ? sorts[id][k].tone || null : null,
         positions: new Float32Array(positions), indices, glassFrom,
         volume: m.volume(), genus: m.genus(),
       });
@@ -1349,6 +1437,8 @@ export function buildModel(M, input, progress = () => {}) {
 }
 
 function maxZ(p) { let m = -Infinity; for (let i = 2; i < p.length; i += 3) if (p[i] > m) m = p[i]; return m; }
+const rgbOf = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const hexOf = (c) => '#' + c.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 function centroid(ring) { let x = 0, y = 0; for (const p of ring) { x += p[0]; y += p[1]; } return [x / ring.length, y / ring.length]; }
 function mergeParams(dst, src) {
   for (const k of Object.keys(src)) {

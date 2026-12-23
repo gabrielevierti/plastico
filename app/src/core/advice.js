@@ -1,11 +1,6 @@
 // What may go wrong at the printer, and what to change. No dependency on the browser.
 import { fineness, detailFor } from './build.js';
 
-/** Common beds, in mm. The first of each kind is the default. */
-export const BEDS = {
-  fdm: [['256 × 256 (P1, X1, A1)', 256, 256], ['180 × 180 (A1 mini)', 180, 180], ['220 × 220', 220, 220], ['350 × 320 (H2D)', 350, 320]],
-  resin: [['153 × 87', 153, 87], ['143 × 89', 143, 89], ['218 × 123', 218, 123], ['298 × 164', 298, 164]],
-};
 export function fitsBed(w, d, bed) { return (w <= bed[1] + 0.01 && d <= bed[2] + 0.01) || (d <= bed[1] + 0.01 && w <= bed[2] + 0.01); }
 /** The largest width at which a w x d model fits the bed, either way round. */
 export function widestFit(w, d, bed) { return Math.floor(w * Math.max(Math.min(bed[1] / w, bed[2] / d), Math.min(bed[2] / w, bed[1] / d))); }
@@ -16,6 +11,7 @@ export function widestFit(w, d, bed) { return Math.floor(w * Math.max(Math.min(b
  */
 export function printAdvice(c) {
   const out = [], s = c.mmPerM, resin = c.printer === 'resin', fine = fineness(c.printer, c.nozzle);
+  if (c.topMm && c.bed[3] && c.topMm > c.bed[3]) out.push({ level: 'warn', key: 'tall', vars: { h: Math.floor(c.bed[3]) } });
   if (!fitsBed(c.widthMm, c.depthMm, c.bed)) out.push({ level: 'warn', key: 'bed', vars: { w: widestFit(c.widthMm, c.depthMm, c.bed) }, fix: { width: widestFit(c.widthMm, c.depthMm, c.bed) } });
   if (c.city) {
     const small = c.info ? c.info.tooSmall : 0;

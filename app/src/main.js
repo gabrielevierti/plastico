@@ -1,9 +1,12 @@
 import { setLang, getLang, t } from './i18n.js';
 import { makeProjection, pointInRing } from './core/geo.js';
 import { DEFAULTS, LAYER_ORDER, MAX_COLORS, detailFor, fineness, DETAIL_FACTORS } from './core/build.js';
-import { BEDS, printAdvice } from './core/advice.js';
+import { nearestColor } from './core/osm.js';
+import { printAdvice, widestFit, fitsBed } from './core/advice.js';
+import { FDM, RESIN, CUSTOM, printerBy } from './core/printers.js';
+import { SketchTable } from './sketch.js';
 import { loadOsm, saveOsm, forgetOsm, padded } from './store.js';
-import { write3mf, writeStlZip, filamentPlan, PRINTERS } from './core/export.js';
+import { write3mf, writeStl, writeStlZip, filamentPlan, gather } from './core/export.js';
 import { fetchOsm, fetchDem, fetchAerial, searchPlace, tierFor, LIMITS } from './data.js';
 import { outlineFromFile, simplifyRing, simplifyPath } from './stencil.js';
 import { Preview } from './preview.js';
@@ -12,12 +15,11 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const svgEl = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(attrs)) e.setAttribute(k, attrs[k]); return e; };
 const QUERY = new URLSearchParams(location.search);
-const BED = 256;
-const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'vehicles', 'furniture', 'boats'];
+const WIDEST = 400;
+const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'vehicles', 'furniture', 'boats', 'ferries'];
 const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'barriers', 'markings', 'furniture', 'boats']);
 const NEEDS = { trees: ['trees', 0.2], markings: ['markings', 0.33], vehicles: ['vehicles', 0.45], barriers: ['barriers', 0.4], furniture: ['furniture', 0.9], boats: ['boats', 0.1] };
-const REASSIGN = new Set(['buildings', 'roofs', 'vehicles']);   // a colour change moves features between parts
-const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles', 'barriers', 'furniture', 'boats']);
+const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles', 'barriers', 'furniture', 'boats', 'ferries']);
 const SPARE = {
   terrain: ['#b9a98a', '#8c7a5e', '#6e6253'], buildings: ['#c9705a', '#f0efe9', '#b9b6ae', '#d9ab72'], roofs: ['#6f7378', '#7fa596', '#b5553a'],
   green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'], rails: ['#8a7b68'], barriers: ['#8a7b68', '#4e6446'],
@@ -30,9 +32,9 @@ const RAISE_MONO = { ...RAISE, urban: 0.4, green: 0.6, rivers: -0.7, roads: -0.4
 const PRESETS = {
   one: () => Object.fromEntries(LAYER_ORDER.map((id) => [id, [MONO]])),
   four: (wet) => ({ terrain: [GROUND], urban: [WHITE], paths: [GROUND], roads: [GROUND], markings: [WHITE], rails: [WHITE], buildings: [WHITE], roofs: [CLAY, WHITE],
-    green: [LEAF], trees: [LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [WHITE], barriers: [WHITE, WHITE, LEAF], furniture: [DARK], boats: [WHITE] }),
+    green: [LEAF], trees: [LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [WHITE], barriers: [WHITE, WHITE, LEAF], furniture: [DARK], boats: [WHITE], ferries: [WHITE] }),
   eight: () => ({ terrain: [GROUND], urban: [SAND], paths: ['#b5b3ac'], roads: [DARK], markings: [SAND], rails: ['#b5b3ac'], buildings: [SAND], roofs: [CLAY, '#b5b3ac'],
-    green: ['#9ca685'], trees: ['#5f7752'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [SAND, DARK], barriers: [DARK, SAND, '#5f7752'], furniture: [DARK], boats: [SAND, CLAY] }),
+    green: ['#9ca685'], trees: ['#5f7752'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [SAND, DARK], barriers: [DARK, SAND, '#5f7752'], furniture: [DARK], boats: [SAND, CLAY], ferries: [SAND] }),
   full: () => Object.fromEntries(Object.entries(DEFAULTS.layers).map(([id, L]) => [id, L.colors.slice()])),
 };
 // Four starting points: colours first, then the few settings that make the difference.
@@ -43,7 +45,7 @@ const LOOKS = {
   plastico: { colors: () => PRESETS.full(), facade: 'floors', off: [], dots: ['#e3c79a', '#ae6148', '#626c70', '#86a169', '#5a9ab2'] },
   real: { colors: () => NEUTRAL, facade: 'floors', off: [], tones: true, dots: ['#d9d1c2', '#8f5340', '#6b6a66', '#5c6f45', '#3f6876'] },
   studio: { colors: () => ({ terrain: [FELT], urban: [CARD], green: ['#cdd0c4'], water: ['#bcc6c9'], rivers: ['#bcc6c9'], sea: ['#bcc6c9'], roads: [LEAD], paths: [CARD], markings: [CARD], rails: [LEAD], buildings: [CARD], roofs: [CARD], trees: ['#b9bfae'],
-    barriers: [LEAD], vehicles: [CARD, LEAD], furniture: [LEAD], boats: [CARD, LEAD] }), facade: 'plain', off: ['vehicles'], dots: [CARD, FELT, LEAD, '#b9bfae', '#bcc6c9'] },
+    barriers: [LEAD], vehicles: [CARD, LEAD], furniture: [LEAD], boats: [CARD, LEAD], ferries: [CARD] }), facade: 'floors', off: [], dots: [CARD, FELT, LEAD, '#b9bfae', '#bcc6c9'] },
   land: { colors: () => ({ ...PRESETS.full(), terrain: ['#e3dccb', '#c9b790', '#a89470', '#efece4'] }), facade: 'plain', off: ['vehicles', 'barriers'], zExag: 2.2, dots: ['#e3dccb', '#c9b790', '#a89470', '#86a06f', '#7fadbf'] },
 };
 function applyLook(name) {
@@ -55,12 +57,48 @@ function applyLook(name) {
     if (L.raise !== undefined) L.raise = RAISE[id];
   }
   state.params.facade = look.facade;
-  state.params.tones = !!look.tones;
-  // the parts already on the table change colour at once; the new model follows
-  if (state.model) for (const part of state.model.layers) { const L = state.params.layers[part.id]; if (!L) continue; part.color = L.colors[Math.min(part.k, L.colors.length - 1)]; if (preview) preview.setColor(part.key, part.color); }
+  state.tones = !!look.tones;
+  setRefs(); wearTones();
   $('zExag').value = look.zExag || 1.5;
   updateSize(); renderLooks(); renderLayers(); markStale();
 }
+// ---- colours are a dress: changing them never makes the model again -------------
+const GROUPED = new Set(['roofs', 'buildings', 'vehicles']);
+/** Each kind of wall or roof goes to the colour of the palette that is closest to its own; `refs` remembers the
+ *  palette as it was chosen, so that changing one colour afterwards does not shuffle the others. */
+function setRefs(id) { for (const k of id ? [id] : Object.keys(state.params.layers)) state.refs[k] = state.params.layers[k].colors.slice(); }
+function wearTones() {
+  const m = state.model; if (!state.tones || !m) return;
+  for (const [id, colors] of Object.entries(m.info.tones || {})) if (state.params.layers[id] && colors.length) state.params.layers[id].colors = colors.slice(0, MAX_COLORS[id]);
+  const roofs = [...new Set(m.layers.filter((l) => l.id === 'roofs').map((l) => l.tone || l.ideal))]; if (roofs.length) state.params.layers.roofs.colors = roofs.slice(0, MAX_COLORS.roofs);
+  setRefs();
+}
+function colorOf(part) {
+  const L = state.params.layers[part.id]; if (!L) return part.color;
+  const n = L.colors.length; if (n === 1 || !GROUPED.has(part.id) || !part.ideal) return L.colors[Math.min(part.k, n - 1)];
+  const ref = (state.refs[part.id] || L.colors).slice(0, n);
+  if (state.tones && part.tone) return L.colors[nearestColor(ref, part.tone)];
+  const clay = nearestColor(ref, '#ae6148'); if (part.id !== 'roofs' || part.ideal === '#ae6148') return L.colors[nearestColor(ref, part.ideal)];
+  const rest = ref.map((c, k) => k).filter((k) => k !== clay); return L.colors[rest[nearestColor(rest.map((k) => ref[k]), part.ideal)]];
+}
+function dress() {
+  if (!state.model) return;
+  for (const part of state.model.layers) part.color = colorOf(part);
+  if (preview) preview.dress(state.model.layers, (id) => state.params.layers[id] && !state.params.layers[id].on);
+}
+/** What decides the shape of the model, and nothing else. */
+const shapeKey = () => (state.bbox ? areaKey() + '|' + JSON.stringify(collectParams()) : '');
+function show(entry) {
+  const same = !!state.model && state.modelKey === entry.area;
+  state.model = entry.model; state.modelKey = entry.area; state.shapeKey = entry.key; state.noOsm = entry.noOsm;
+  cache.models.delete(entry.key); cache.models.set(entry.key, entry);                      // the last ones used stay at hand
+  while (cache.models.size > 5) cache.models.delete(cache.models.keys().next().value);
+  if (state.tones) { wearTones(); renderLayers(); }
+  for (const part of state.model.layers) part.color = colorOf(part);
+  ensurePreview();
+  if (preview) { preview.setLayers(state.model.layers, state.model.info, same); dress(); }
+}
+
 function renderLooks() {
   $('looks').replaceChildren(...Object.entries(LOOKS).map(([id, look]) => {
     const dots = el('span', { className: 'dots' }, ...look.dots.map((c) => { const i = el('i'); i.style.background = c; return i; }));
@@ -71,7 +109,7 @@ function renderLooks() {
   }));
 }
 function applyPreset(name) {
-  state.look = name === 'full' ? 'plastico' : ''; state.params.tones = false; renderLooks();
+  state.look = name === 'full' ? 'plastico' : ''; state.tones = false; renderLooks();
   const wet = !!state.model && state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
   const set = PRESETS[name](wet);
   state.mono = name === 'one';
@@ -80,7 +118,7 @@ function applyPreset(name) {
     if (colors) { L.colors = colors.slice(); if (id !== 'vehicles' && id !== 'boats' && id !== 'furniture') L.on = true; } else L.on = false;
     if (L.raise !== undefined) L.raise = (state.mono ? RAISE_MONO : RAISE)[id];
   }
-  state.preset = name; state.presetWet = wet;
+  state.preset = name; state.presetWet = wet; setRefs();
   renderLayers(); markStale();
 }
 const EXAMPLES = [
@@ -91,7 +129,7 @@ const EXAMPLES = [
   { name: 'Cervino', center: [7.6586, 45.9763], zoom: 11.4 },
   { name: 'Isola d\'Elba', center: [10.27, 42.78], zoom: 10.2 },
 ];
-const STAGES = ['net', 'parse', 'terrain', 'footprints', 'green', 'rivers', 'roads', 'water', 'buildings', 'trees', 'vehicles', 'furniture', 'boats', 'assemble', 'meshes'];
+const STAGES = ['net', 'parse', 'terrain', 'footprints', 'green', 'rivers', 'roads', 'water', 'buildings', 'trees', 'barriers', 'vehicles', 'furniture', 'boats', 'assemble', 'meshes'];
 
 const state = {
   step: 1,
@@ -100,10 +138,11 @@ const state = {
   bbox: null, shape: null, tier: 'city', geo: null,
   model: null, modelKey: '', stale: true, busy: false, queued: false, failed: false, noOsm: false, progress: 0,
   scene: { az: 285, el: 38, shadows: true, textures: true, backdrop: 'light' },
-  preset: 'full', look: 'plastico', mono: false,
+  preset: 'full', look: 'plastico', mono: false, tones: false, refs: {}, shapeKey: '',
+  printerId: { fdm: 'bambu-lab-p1p', resin: 'anycubic-photon-mono-4' }, own: { fdm: { w: 220, d: 220, h: 250 }, resin: { w: 153, d: 87, h: 165 } }, sketch: null,
 };
-const cache = { osm: new Map(), dem: new Map() };
-let map = null, preview = null, timer = 0;
+const cache = { osm: new Map(), dem: new Map(), models: new Map() };
+let map = null, preview = null, timer = 0, running = null, table = null;
 
 // ---- language ----------------------------------------------------------------
 function initLang() {
@@ -128,6 +167,7 @@ function applyLang(l) {
 const areaReady = () => !!state.bbox && state.tier !== 'tooBig' && state.tier !== 'tooSmall';
 function goto(step) {
   if (step > 1 && !areaReady()) step = 1;
+  if (state.step === 1 && step > 1) takeSnapshot();
   state.step = Math.max(1, Math.min(3, step));
   for (const b of document.querySelectorAll('.steps button')) {
     if (Number(b.dataset.step) === state.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
@@ -139,8 +179,9 @@ function goto(step) {
   renderNav();
   if (state.step === 1) { if (map) map.resize(); layoutFrame(); }
   else {
+    if (state.fitted !== areaKey()) { fitPrinter(); state.fitted = areaKey(); }
     ensurePreview(); updateSize(); renderLooks(); renderLayers(); renderExport();
-    if (!state.model || state.stale) schedule(40);
+    markStale(40);
   }
   renderStatus();
 }
@@ -484,24 +525,50 @@ function initArea() {
 // ---- step 2: size ------------------------------------------------------------
 function effectiveWidth() {
   const g = state.geo, w = Number($('widthMm').value);
-  return g ? Math.min(w, BED, BED * g.widthM / g.heightM) : w;
+  return g ? Math.min(w, WIDEST, WIDEST * g.widthM / g.heightM) : w;
 }
 const mmPerM = () => (state.geo ? effectiveWidth() / state.geo.widthM : 0.12);
 const fineNow = () => fineness(state.params.printer, state.params.nozzle);
 const lodNow = () => detailFor(mmPerM(), fineNow(), state.params.detail);
 /** The scale from which something appears, with this printer and detail level. */
 const fromScaleOf = (z) => Math.round(1000 * DETAIL_FACTORS[state.params.detail + 2] / fineNow() / z).toLocaleString(getLang());
-function renderBeds() {
-  const kind = state.params.printer;
-  if ($('bed').dataset.kind === kind) return;
-  $('bed').dataset.kind = kind;
-  $('bed').replaceChildren(...BEDS[kind].map((b, i) => el('option', { value: i, textContent: b[0] + ' mm' })));
+// ---- the printer: a ready profile or measures of one's own ------------------------
+const printerNow = () => printerBy(state.params.printer, state.printerId[state.params.printer], state.own[state.params.printer]);
+const nozzleNow = () => (state.params.nozzle || 0.4).toFixed(1);
+function renderPrinters() {
+  const kind = state.params.printer, sel = $('printerModel'), sig = kind + getLang();
+  if (sel.dataset.sig !== sig) {
+    const brands = new Map(); for (const p of kind === 'resin' ? RESIN : FDM) { if (!brands.has(p.brand)) brands.set(p.brand, []); brands.get(p.brand).push(p); }
+    sel.replaceChildren(...[...brands].map(([label, list]) => { const g = document.createElement('optgroup'); g.label = label; g.append(...list.map((p) => el('option', { value: p.id, textContent: p.name }))); return g; }), el('option', { value: CUSTOM, textContent: t('customPrinter') }));
+    sel.dataset.sig = sig;
+  }
+  const p = printerNow(), own = state.own[kind]; sel.value = p.custom ? CUSTOM : p.id;
+  $('ownPrinter').hidden = !p.custom;
+  for (const [id, k] of [['ownW', 'w'], ['ownD', 'd'], ['ownH', 'h']]) if (document.activeElement !== $(id)) $(id).value = own[k];
+  for (const o of $('nozzle').options) o.disabled = !!p.nozzles && !p.nozzles[o.value];
+}
+/** A model that would not fit the chosen printer is made smaller at once; never larger. */
+function fitPrinter() {
+  const p = printerNow(), g = state.geo;
+  if (p.nozzles && !p.nozzles[nozzleNow()]) { state.params.nozzle = 0.4; $('nozzle').value = '0.4'; }
+  if (!g) return;
+  const w = effectiveWidth(), d = w * g.heightM / g.widthM, edge = state.params.printer === 'resin' ? 4 : 8, bed = ['', p.bed[0] - edge, p.bed[1] - edge];
+  if (!fitsBed(w, d, bed)) $('widthMm').value = widestFit(w, d, bed);
+}
+function choosePrinter() {
+  fitPrinter(); setFormat(); updateSize(); renderLayers(); renderExport(); markStale();
+  try { localStorage.setItem('plastico.printer', JSON.stringify({ kind: state.params.printer, id: state.printerId, own: state.own, nozzle: state.params.nozzle })); } catch { /* private mode */ }
+}
+/** The format that opens ready to print on this machine. */
+function setFormat() {
+  const p = printerNow(), f = state.params.printer === 'resin' ? 'solid' : p.brand === 'Prusa' ? 'standard' : 'bambu';
+  document.querySelector(`input[name="fmt"][value="${f}"]`).checked = true;
 }
 function renderAdvice() {
   if (!state.geo) return;
   const g = state.geo, w = effectiveWidth(), fresh = state.model && !state.stale && state.modelKey === areaKey();
   const list = printAdvice({ widthMm: w, depthMm: w * g.heightM / g.widthM, topMm: fresh ? state.model.info.topMm : 0, mmPerM: mmPerM(), printer: state.params.printer,
-    nozzle: state.params.nozzle, detail: state.params.detail, bed: BEDS[state.params.printer][Number($('bed').value) || 0], city: state.tier === 'city', info: fresh ? state.model.info : null });
+    nozzle: state.params.nozzle, detail: state.params.detail, bed: ['', ...printerNow().bed], city: state.tier === 'city', info: fresh ? state.model.info : null });
   $('advice').replaceChildren(...list.map((a) => {
     const li = el('li', { className: 'is-' + a.level }, el('span', { textContent: t('a_' + a.key, Object.fromEntries(Object.entries(a.vars).map(([k, v]) => [k, Number(v).toLocaleString(getLang())]))) }));
     if (a.fix) {
@@ -519,7 +586,7 @@ function renderAdvice() {
   }));
 }
 function updateSize() {
-  renderBeds();
+  renderPrinters();
   $('nozzleField').hidden = state.params.printer !== 'fdm';
   const D = state.params.detail;
   $('detailOut').textContent = t('detail_' + (D < 0 ? 'm' + -D : D));
@@ -549,14 +616,17 @@ function updateSize() {
 }
 function initSize() {
   for (const b of document.querySelectorAll('#printerKind button')) {
-    b.addEventListener('click', () => { state.params.printer = b.dataset.kind; updateSize(); renderLayers(); markStale(); });
+    b.addEventListener('click', () => { state.params.printer = b.dataset.kind; choosePrinter(); });
   }
-  $('nozzle').addEventListener('change', () => { state.params.nozzle = Number($('nozzle').value); updateSize(); renderLayers(); markStale(); });
+  try { const saved = JSON.parse(localStorage.getItem('plastico.printer')); if (saved) { state.params.printer = saved.kind === 'resin' ? 'resin' : 'fdm'; Object.assign(state.printerId, saved.id); Object.assign(state.own, saved.own); state.params.nozzle = saved.nozzle || 0.4; $('nozzle').value = String(state.params.nozzle); } } catch { /* nothing saved */ }
+  if (QUERY.get('printer') === 'resin') state.params.printer = 'resin';
+  $('printerModel').addEventListener('change', () => { state.printerId[state.params.printer] = $('printerModel').value; choosePrinter(); });
+  for (const [id, k] of [['ownW', 'w'], ['ownD', 'd'], ['ownH', 'h']]) $(id).addEventListener('change', () => { state.own[state.params.printer][k] = Math.max(40, Math.min(1000, Number($(id).value) || 200)); choosePrinter(); });
+  $('nozzle').addEventListener('change', () => { state.params.nozzle = Number($('nozzle').value); choosePrinter(); });
   for (const b of document.querySelectorAll('#facade button')) b.addEventListener('click', () => { state.params.facade = b.dataset.facade; updateSize(); markStale(); });
-  $('bed').addEventListener('change', renderAdvice);
   $('detail').addEventListener('input', () => { state.params.detail = Number($('detail').value); updateSize(); renderLayers(); markStale(); });
   for (const b of document.querySelectorAll('#waterTop button')) b.addEventListener('click', () => { state.params.waves = b.dataset.water === 'waves'; updateSize(); markStale(); });
-  $('refreshOsm').addEventListener('click', () => { if (state.bbox) forgetOsm(state.bbox); cache.osm.clear(); generate(); });
+  $('refreshOsm').addEventListener('click', () => { if (state.bbox) forgetOsm(state.bbox); cache.osm.clear(); cache.models.clear(); state.shapeKey = ''; generate(); });
   for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs', 'roofDetails', 'photo', 'traffic']) {
     $(id).addEventListener('input', () => { updateSize(); renderLayers(); markStale(); });
   }
@@ -573,6 +643,10 @@ function collectParams() {
   p.photo = $('photo').checked;
   p.traffic = $('traffic').checked;
   if (state.tier !== 'city') for (const id of CITY_ONLY) p.layers[id].on = false;
+  // the shape does not know the colours, except how many bands the ground has
+  const same = (a, b) => p.layers[a].colors[0].toLowerCase() === p.layers[b].colors[0].toLowerCase();
+  p.mono = state.mono; p.engrave = state.mono || same('markings', 'roads');
+  for (const [id, L] of Object.entries(p.layers)) L.colors = id === 'terrain' ? ['#d9d2c2', '#c9b790', '#a89470', '#efece4'].slice(0, L.colors.length) : DEFAULTS.layers[id].colors.slice();
   return p;
 }
 
@@ -590,7 +664,7 @@ function renderLayers() {
     const scaleLock = NEEDS[id] && !lod[NEEDS[id][0]];
     const row = el('div', { className: 'layer' + (!L.on || cityLock ? ' off' : '') });
     const cb = el('input', { type: 'checkbox', className: 'layerToggle', checked: L.on && !cityLock, disabled: cityLock, id: 'on_' + id });
-    cb.addEventListener('change', () => { L.on = cb.checked; row.classList.toggle('off', !L.on); renderFilaments(); markStale(); });
+    cb.addEventListener('change', () => { L.on = cb.checked; row.classList.toggle('off', !L.on); markStale(); });
     row.append(cb, el('label', { htmlFor: cb.id, textContent: t('L_' + id) }));
     if (L.raise !== undefined) {
       const raise = el('input', { type: 'number', className: 'raise', min: -1, max: 2, step: 0.1, value: L.raise, title: t('raise') });
@@ -605,21 +679,19 @@ function renderLayers() {
       input.addEventListener('input', () => {
         if (state.mono) { paintAll(input.value, input); return; }
         L.colors[k] = input.value;
-        const part = state.model && state.model.layers.find((x) => x.id === id && x.k === k);
-        if (part) { part.color = input.value; if (preview) preview.setColor(part.key, input.value); }
-        state.preset = ''; state.params.tones = false;
-        renderFilaments(); renderStats(); renderExport();
+        state.preset = ''; state.tones = false;
+        dress(); renderFilaments(); renderStats(); renderExport();
       });
-      input.addEventListener('change', () => { if (REASSIGN.has(id) && L.colors.length > 1) markStale(); });
+      input.addEventListener('change', () => markStale());
       sw.append(input);
     });
     if (MAX_COLORS[id] > 1 && !state.mono) {
       const add = el('button', { type: 'button', textContent: '+', title: t('addColor'), disabled: L.colors.length >= MAX_COLORS[id] });
       add.setAttribute('aria-label', `${t('L_' + id)}: ${t('addColor')}`);
-      add.addEventListener('click', () => { state.params.tones = false; const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); state.preset = ''; renderLayers(); markStale(); });
+      add.addEventListener('click', () => { state.tones = false; const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); state.preset = ''; setRefs(id); renderLayers(); markStale(); });
       const rem = el('button', { type: 'button', textContent: '−', title: t('removeColor'), disabled: L.colors.length <= 1 });
       rem.setAttribute('aria-label', `${t('L_' + id)}: ${t('removeColor')}`);
-      rem.addEventListener('click', () => { state.params.tones = false; L.colors.pop(); state.preset = ''; renderLayers(); markStale(); });
+      rem.addEventListener('click', () => { state.tones = false; L.colors.pop(); state.preset = ''; setRefs(id); renderLayers(); markStale(); });
       sw.append(add, rem);
     }
     row.append(sw);
@@ -633,7 +705,7 @@ function renderLayers() {
 /** One filament: every part takes the same colour. */
 function paintAll(color, from) {
   for (const L of Object.values(state.params.layers)) L.colors = L.colors.map(() => color);
-  if (state.model) for (const part of state.model.layers) { part.color = color; if (preview) preview.setColor(part.key, color); }
+  setRefs(); dress();
   for (const i of document.querySelectorAll('#layers input[type="color"]')) if (i !== from) i.value = color;
   renderFilaments(); renderStats(); renderExport();
 }
@@ -728,21 +800,54 @@ function areaKey() {
 }
 /** True while the view must be covered: there is no model yet for the area on the map. */
 const isBlocking = () => state.step > 1 && (!state.model || state.modelKey !== areaKey());
-function markStale() {
+/** Something changed. Colours are put on at once; the model is made again only when its shape is another one. */
+function markStale(ms = 350) {
+  dress(); renderFilaments(); renderStats();
+  const key = shapeKey(), have = key && cache.models.get(key);
+  if (key && (key === state.shapeKey || have)) {
+    clearTimeout(timer); state.queued = false;
+    if (key !== state.shapeKey) show(have);
+    if (state.busy && state.building !== key && running) running.stop();
+    state.stale = false; state.failed = false;
+    renderExport(); renderStatus(); renderAdvice();
+    return;
+  }
   state.stale = true;
-  renderFilaments();
-  if (state.step > 1) schedule(700);
+  renderExport();
+  if (state.step > 1) schedule(ms);
 }
 function schedule(ms) {
   clearTimeout(timer);
   timer = setTimeout(() => { if (state.step > 1 && state.bbox) generate(); }, ms);
 }
 /** The loading card: how far, for how long, and a table where the model grows as the work goes on. */
+/** What is on the bench right now, with the names and numbers of the chosen place. Nothing is announced that is not there. */
+function caption() {
+  const d = state.sketch, at = state.busy ? state.at || 'net' : 'net', n = (v) => v.toLocaleString(getLang());
+  if (!d || at === 'net' || at === 'parse') return t('do_map');
+  const has = { green: d.green.length, rivers: d.rivers.length, roads: d.roads.length, water: d.water.length || d.sea, buildings: d.count.buildings, trees: d.count.trees, boats: d.ferries.length };
+  const key = { footprints: 'terrain', barriers: 'trees', vehicles: 'trees', furniture: 'trees', assemble: 'end', meshes: 'end' }[at] || at;
+  let k = key; const back = ['terrain', 'green', 'rivers', 'roads', 'water', 'buildings', 'trees']; while (k in has && !has[k]) k = back[Math.max(0, back.indexOf(k) - 1)] || 'terrain';
+  if (k === 'water') return d.name.water ? t('do_waterOf', { name: d.name.water }) : t(d.sea && !d.water.length ? 'do_sea' : 'do_water');
+  return t('do_' + k, { h: n(d.drop), b: n(d.count.buildings), a: n(d.count.trees), r: n(d.count.roads) });
+}
 function renderClock() {
   const p = Math.min(0.99, Math.max(0.02, state.progress));
   $('loadTime').textContent = t('elapsed', { p: Math.round(p * 100), s: Math.round((performance.now() - (state.started || performance.now())) / 1000) });
-  $('loadQuip').textContent = t('quip' + Math.min(8, Math.floor(p * 9)));
-  $('loading').dataset.grown = Math.min(6, Math.floor(p * 7));
+  $('loadQuip').textContent = caption();
+}
+/** The framed piece of map, as it looks now: it becomes the sheet on the table while the model is made. */
+function takeSnapshot() {
+  state.snapshot = null;
+  if (!map || !state.bbox) return;
+  try {
+    map.redraw();
+    const cv = map.getCanvas(), k = cv.width / cv.clientWidth, b = state.bbox, a = map.project([b.w, b.n]), c = map.project([b.e, b.s]), w = c.x - a.x, h = c.y - a.y;
+    if (!(w > 8 && h > 8)) return;
+    const out = document.createElement('canvas'), z = 560 / Math.max(w, h); out.width = Math.round(w * z); out.height = Math.round(h * z);
+    out.getContext('2d').drawImage(cv, a.x * k, a.y * k, w * k, h * k, 0, 0, out.width, out.height);
+    state.snapshot = out;
+  } catch { /* the table starts empty */ }
 }
 function renderStatus(stage) {
   const chip = $('status'), load = $('loading');
@@ -769,9 +874,10 @@ function renderStatus(stage) {
   if (state.busy) {
     chip.hidden = false; chip.className = 'status';
     $('statusText').textContent = t('stale') + (stage ? ': ' + stage.toLowerCase() : '…');
+    const done = Math.round(Math.max(0.02, Math.min(0.99, state.progress)) * 100); $('statusPct').textContent = done + '%'; $('statusBar').style.width = done + '%';
     $('retry').hidden = true;
   } else if (state.failed || state.noOsm) {
-    chip.hidden = false; chip.className = 'status bad';
+    chip.hidden = false; chip.className = 'status bad'; $('statusPct').textContent = '';
     $('statusText').textContent = state.failed ? t('errorTitle') + '. ' + state.failed : t('osmMissing');
     $('retry').hidden = false;
   } else chip.hidden = true;
@@ -795,9 +901,11 @@ function logLine(text) {
 
 async function generate() {
   if (!state.bbox) return;
-  if (state.busy) { state.queued = true; return; }
+  const goal = shapeKey();
+  if (state.busy) { if (state.building === goal) return; state.queued = true; if (running) running.stop(); return; }
   clearTimeout(timer);
-  state.busy = true; state.failed = false; state.stale = false; state.progress = 0;
+  state.busy = true; state.building = goal; state.failed = false; state.stale = false; state.progress = 0; state.sketch = null;
+  if (isBlocking() && table) { table.setColours(Object.fromEntries(Object.entries(state.params.layers).map(([id, L]) => [id, L.colors]))); table.reset(state.snapshot, state.snapshot ? state.snapshot.height / state.snapshot.width : 1); }
   $('error').hidden = true; $('warnings').innerHTML = ''; $('log').innerHTML = '';
   renderStatus(t('loadNet'));
   const started = state.started = performance.now();
@@ -858,47 +966,47 @@ async function generate() {
       [osmText, dem, aerial] = await Promise.all([osmJob, demJob, photoJob]);
     }
     setProgress('net');
-    const result = await runWorker({ bbox, shape, dem: { nx: dem.nx, ny: dem.ny, data: dem.data }, aerial, osmText, elements, params });
+    const result = await runWorker({ bbox, shape, dem: { nx: dem.nx, ny: dem.ny, data: dem.data }, aerial, osmText, elements, params, sketch: isBlocking() });
     warnings.push(...result.warnings);
-    const sameArea = !!state.model && state.modelKey === key;
-    state.model = { layers: result.layers, info: result.info };
-    // colours read from the photo take their place in the list, where they can be changed like any other
-    if (params.tones && state.params.tones && result.info.tones) { for (const [id, colors] of Object.entries(result.info.tones)) state.params.layers[id].colors = colors.slice(0, MAX_COLORS[id]); renderLayers(); }
-    state.modelKey = key;
-    state.noOsm = warnings.includes('noOsm');
-    ensurePreview();
-    if (preview) preview.setLayers(result.layers, result.info, sameArea);
+    const entry = { key: goal, area: key, model: { layers: result.layers, info: result.info }, noOsm: warnings.includes('noOsm') };
+    if (!entry.noOsm) cache.models.set(goal, entry);
+    if (!isBlocking() && shapeKey() !== goal && cache.models.has(shapeKey())) state.stale = false; else show(entry);
     logLine(t('p_done', { s: ((performance.now() - started) / 1000).toFixed(1) })).li.className = '';
   } catch (err) {
+    if (err.superseded) { state.busy = false; state.building = ''; const again = state.queued || state.stale; state.queued = false; if (again) schedule(10); else renderStatus(); return; }
     state.failed = String(err.message || err);
     $('error').hidden = false;
     $('errorText').textContent = state.failed;
   }
   for (const w of [...new Set(warnings)]) $('warnings').append(el('li', { textContent: t('w_' + w) }));
-  state.busy = false;
+  state.busy = false; state.building = '';
   // four filaments means four: with water in the model, greenery gives up its colour
   if (state.preset === 'four' && state.model && !state.failed) {
     const wet = state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
     if (wet !== state.presetWet) applyPreset('four');
   }
   renderStats(); renderFilaments(); renderExport(); renderStatus(); renderAdvice();
-  if (state.queued || state.stale) { state.queued = false; schedule(50); }
+  state.queued = false;
+  if (!state.failed && shapeKey() !== state.shapeKey) markStale(30);
 }
 
 function runWorker(payload) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
     let line = null, last = '';
+    const quit = () => { running = null; worker.terminate(); };
+    running = { stop() { quit(); reject(Object.assign(new Error('superseded'), { superseded: true })); } };
     worker.onmessage = (e) => {
       const m = e.data;
-      if (m.type === 'progress') {
+      if (m.type === 'sketch') { state.sketch = m.data; table.setData(m.data); } else if (m.type === 'progress') {
+        table.stage(m.key); state.at = m.key;
         const label = t('p_' + m.key);
         setProgress(m.key);
         if (label !== last) { if (line) line.done(); line = logLine(label); last = label; }
-      } else if (m.type === 'done') { if (line) line.done(); worker.terminate(); resolve(m); }
-      else if (m.type === 'error') { if (line) line.fail(m.message); worker.terminate(); reject(new Error(m.message)); }
+      } else if (m.type === 'done') { if (line) line.done(); quit(); resolve(m); }
+      else if (m.type === 'error') { if (line) line.fail(m.message); quit(); reject(new Error(m.message)); }
     };
-    worker.onerror = (e) => { worker.terminate(); reject(new Error(e.message || 'worker error')); };
+    worker.onerror = (e) => { quit(); reject(new Error(e.message || 'worker error')); };
     worker.postMessage(payload);
   });
 }
@@ -928,17 +1036,28 @@ function renderStats() {
 
 // ---- step 3: export ----------------------------------------------------------
 function renderExport() {
-  const fmt = (document.querySelector('input[name="fmt"]:checked') || {}).value || 'bambu';
+  const fmt = (document.querySelector('input[name="fmt"]:checked') || {}).value || 'bambu', p = printerNow(), set = p.nozzles && p.nozzles[nozzleNow()];
   $('fmtNote').textContent = t('fmtNote_' + fmt);
-  $('bambuOpts').hidden = fmt !== 'bambu';
-  $('printerBox').hidden = !$('withColors').checked;
+  $('bambuOpts').hidden = fmt !== 'bambu' || !set;
+  $('printerBox').textContent = set ? t(p.brand === 'Bambu Lab' ? 'readyNote' : 'readyNoteOrca', { p: set[0], q: set[1], f: set[2] }) : '';
+  const who = p.custom ? t('customPrinter') : `${p.brand} ${p.name}`;
+  $('readyFor').textContent = t(state.params.printer === 'resin' ? 'readyResin' : p.custom && fmt === 'bambu' ? 'readyOwn' : 'readyFor', { p: who, n: nozzleNow().replace('.', getLang() === 'it' ? ',' : '.') });
   const ready = !!state.model && !state.busy && !state.stale && state.modelKey === areaKey();
+  $('filaments2').hidden = fmt === 'solid';
   $('download').disabled = !ready;
   $('exportHelp').hidden = ready;
   renderFilaments();
 }
+/** All the parts melted into one closed solid. Done aside, so that the page does not freeze. */
+function joinParts(parts) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL('./join-worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => { w.terminate(); if (e.data.error) reject(new Error(e.data.error)); else resolve({ id: 'model', k: 0, ...e.data }); };
+    w.onerror = (e) => { w.terminate(); reject(new Error(e.message || 'worker error')); };
+    w.postMessage({ parts: parts.map((l) => ({ positions: l.positions, indices: l.indices })) });
+  });
+}
 function initExport() {
-  for (const [k, p] of Object.entries(PRINTERS)) $('printer').append(el('option', { value: k, textContent: p.name }));
   for (const r of document.querySelectorAll('input[name="fmt"]')) r.addEventListener('change', renderExport);
   $('withColors').addEventListener('change', renderExport);
   $('download').addEventListener('click', () => {
@@ -946,15 +1065,16 @@ function initExport() {
     const fmt = document.querySelector('input[name="fmt"]:checked').value;
     const name = ($('fileName').value.trim() || 'plastico').replace(/[^\p{L}\p{N} ._-]+/gu, '-');
     $('exportStatus').textContent = t('preparing');
-    setTimeout(() => {
+    const parts = gather(state.model.layers.filter((l) => !state.params.layers[l.id] || state.params.layers[l.id].on)), i = state.model.info, p = printerNow(), set = p.nozzles && p.nozzles[nozzleNow()];
+    setTimeout(async () => {
       try {
-        const i = state.model.info;
-        if (fmt === 'stl') save(writeStlZip(state.model.layers), name + '-stl.zip', 'application/zip');
+        if (fmt === 'solid') save(writeStl(await joinParts(parts)), name + '.stl', 'model/stl');
+        else if (fmt === 'stl') save(writeStlZip(parts), name + '-stl.zip', 'application/zip');
         else {
-          const { bytes } = write3mf(state.model.layers, {
+          const { bytes } = write3mf(parts, {
             title: name, credits: 'Map data © OpenStreetMap contributors (ODbL). Elevation: Mapzen/Tilezen terrain tiles. Roofs and greenery traced from Esri World Imagery.',
             description: `Plastico, 1:${Math.round(i.scale)}, ${i.widthMm.toFixed(0)} x ${i.heightMm.toFixed(0)} mm`,
-          }, { flavor: fmt, filamentColors: $('withColors').checked, printer: $('printer').value });
+          }, { flavor: fmt, filamentColors: $('withColors').checked && !!set, profile: { bed: p.bed, nozzle: nozzleNow(), ...(set ? { printer: set[0], process: set[1], filament: set[2] } : {}) } });
           save(bytes, name + '.3mf', 'model/3mf');
         }
         $('exportStatus').textContent = '';
@@ -981,13 +1101,13 @@ function init() {
     if (document.fullscreenElement) document.exitFullscreen(); else if ($('viewWrap').requestFullscreen) $('viewWrap').requestFullscreen();
   });
   if (QUERY.has('vehicles')) state.params.layers.vehicles.on = true;
-  if (QUERY.get('printer') === 'resin') state.params.printer = 'resin';
   if (QUERY.get('detail')) { state.params.detail = Math.max(-2, Math.min(2, Number(QUERY.get('detail')))); $('detail').value = state.params.detail; }
   if (QUERY.get('facade')) state.params.facade = QUERY.get('facade');
   if (QUERY.has('waves')) state.params.waves = true;
   for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
-  initArea(); initSize(); initLight(); initExport(); initLang();
-  setShape(QUERY.get('shape') || 'rect');
+  table = new SketchTable($('table'));
+  setRefs(); initArea(); initSize(); initLight(); initExport(); initLang();
+  setFormat(); setShape(QUERY.get('shape') || 'rect');
   if (QUERY.get('preset')) applyPreset(QUERY.get('preset'));
   goto(1);
   initMap().then(() => {

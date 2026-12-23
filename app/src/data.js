@@ -41,7 +41,7 @@ export function overpassQuery(b, tier, street = false) {
     q.push('way["highway"~"^(motorway|trunk|primary)$"];', 'way["waterway"~"^(river|canal)$"];', 'way["railway"="rail"]["usage"="main"];');
   }
   if (tier !== 'city') q.push('wr["landuse"~"^(residential|commercial|industrial|retail)$"];');
-  q.push('wr["natural"="water"];', 'wr["waterway"="riverbank"];', 'wr["landuse"~"^(reservoir|basin)$"];', 'way["natural"="coastline"];');
+  q.push('way["route"="ferry"];', 'wr["natural"="water"];', 'wr["waterway"="riverbank"];', 'wr["landuse"~"^(reservoir|basin)$"];', 'way["natural"="coastline"];');
   if (tier !== 'wide') {
     q.push('wr["natural"~"^(wood|scrub|grassland|heath)$"];',
       'wr["landuse"~"^(forest|grass|meadow|recreation_ground|village_green|orchard|vineyard|cemetery|allotments)$"];',

@@ -47,10 +47,18 @@ tools/                script per rifare il modello e le immagini della presentaz
 ### I tre passi
 
 1. **Area**: rettangolo, cerchio, esagono, una sagoma presa da un'immagine (stencil) oppure un contorno disegnato. Il disegno si fa a mano libera (tieni premuto e trascina: al rilascio la forma si chiude) o un punto alla volta; a forma chiusa i punti si trascinano, se ne aggiungono dai punti a metà lato e si tolgono con un doppio clic. Ogni forma pronta si può trasformare in punti da ritoccare. La dimensione decide cosa viene chiesto alla mappa: fino a 5 km scala urbana, fino a 30 km territorio, fino a 80 km rilievo, centri abitati, strade maggiori e acqua.
-2. **Modello**: dimensioni (larghezza fino a 256 mm, tipo di stampante, base, esagerazione del rilievo, altezza degli edifici, tetti, facciate, foto aerea), livelli e colori (quattordici livelli, tavolozze pronte da 1, 4 e 8 filamenti) e luce (direzione e altezza del sole, ombre, trame leggere). Il modello si genera e si aggiorna da solo. Quando cambia l'area l'anteprima resta coperta finché il nuovo modello non è pronto. Passando sopra un edificio, un lago o un parco che ha un nome sulla mappa, il nome compare.
-3. **Esporta**: 3MF per Bambu Studio e OrcaSlicer, 3MF standard, STL per pezzo.
+2. **Modello**: dimensioni (larghezza fino a 400 mm, stampante, base, esagerazione del rilievo, altezza degli edifici, tetti, facciate, foto aerea), livelli e colori (diciotto livelli, tavolozze pronte da 1, 4 e 8 filamenti) e luce (direzione e altezza del sole, ombre, trame leggere). Il modello si genera e si aggiorna da solo, con una barra che dice a che punto è. Cambiare colori o stile non lo rifà: i colori sono un vestito messo sopra le forme, e cambiano in pochi millesimi di secondo. Gli ultimi cinque modelli restano in memoria, quindi tornare a un'impostazione già provata è immediato. Quando cambia l'area l'anteprima resta coperta finché il nuovo modello non è pronto: al suo posto c'è un tavolo su cui la zona scelta prende forma, dalla mappa inquadrata al rilievo, all'acqua, alle strade, agli edifici (`app/src/sketch.js`). Mostra solo ciò che nella zona c'è davvero. Passando sopra un edificio, un lago o un parco che ha un nome sulla mappa, il nome compare.
+3. **Esporta**: 3MF per Bambu Studio e OrcaSlicer, 3MF standard, STL in un solo pezzo (resina), STL per pezzo.
 
 Lo stencil (`app/src/stencil.js`) accetta un contorno su fondo uniforme, una figura piena o un ritaglio su fondo trasparente: separa il tratto dal fondo, riempie ciò che il tratto racchiude e ne segue il bordo esterno. Un contorno aperto viene rifiutato con un messaggio.
+
+### Stampanti
+
+`app/src/core/printers.js` contiene 33 stampanti a filamento (Bambu Lab, Prusa, Creality, Elegoo, Anycubic, Flashforge, Qidi, Sovol, Snapmaker) e 10 a resina (Elegoo, Anycubic, Phrozen, Creality, Formlabs), più una voce con misure proprie, ricordata nel browser. Piano, altezza e nomi dei profili a filamento vengono dai profili pubblici di [OrcaSlicer](https://github.com/SoftFever/OrcaSlicer); i volumi di stampa delle resine sono quelli dichiarati dai produttori. Scegliere una stampante:
+
+- riduce il modello se non entra nel piano, e avvisa se è troppo alto;
+- decide quanto possono essere sottili i dettagli (ugello da 0,2, 0,4 o 0,6 mm, oppure resina);
+- prepara il formato giusto: 3MF con stampante, processo e filamento già scelti, oppure un STL unico e chiuso per la resina. Il G-code resta da fare nello slicer («Affetta»).
 
 ### Livello di dettaglio e stampante
 
@@ -89,7 +97,10 @@ Ogni colore è un solido chiuso calcolato con [Manifold](https://github.com/elal
 | Sosta e corsie | `streets.js` ricava la strada com'è usata: larghezza dell'asfalto dalla foto, tipo di sosta per ogni lato (in linea, a spina, a pettine) dalle auto viste o dai tag `parking:*`, stalli disegnati. Le corsie restano sempre libere. |
 | Auto | Quelle visibili nella foto aerea, col loro colore: ognuna entra nello stallo libero più vicino o, se è in marcia, al centro della sua corsia; le altre si scartano. Servono pixel da 40 cm: zone fino a circa 800 m, scala da 1:2200 in su. Mancano quelle sotto gli alberi o in ombra. Una casella riempie i posti vuoti e aggiunge traffico, **inventati**. |
 | Recinzioni | Recinzioni con i paletti, muretti, siepi e cancelli, dove OpenStreetMap li riporta (`barrier=*`), da 1:2500 in su. |
+| Rotte dei battelli | Le linee `route=ferry` di OpenStreetMap, tratteggiate a filo dell'acqua. Dove più linee corrono affiancate se ne disegna una. |
 | Barche | **Inventate**: ormeggiate ai pontili e al largo. Da 1:10000 in su, spente all'inizio. Le posizioni reali (AIS) richiedono servizi a pagamento o con chiave. |
+
+**Scalini in scala.** I dislivelli tra terreno, strade, prati e acqua non sono fissi: si abbassano insieme alla scala, fino a 0,05 mm con la resina e 0,08 con il filamento. A 1:40.000 una riva sta 0,08 mm sopra l'acqua, che nel vero sono circa 3 m. Sotto 1:7.000 le case più piccole di quanto si possa stampare diventano isolati con l'altezza media di quelle che contengono, e prati e boschi diventano macchie senza fori.
 
 **Filamento o resina.** Con la stampante a filamento niente scende sotto il millimetro. Con la resina le misure minime si dimezzano (0,4 mm per le sagome, 0,2 mm per le linee) e ogni dettaglio compare a una scala due volte più piccola.
 
@@ -100,11 +111,12 @@ L'anteprima (`app/src/preview.js`) mostra le stesse mesh che vengono esportate, 
 ### Esportazione e Bambu Studio
 
 - **Bambu Studio e OrcaSlicer**: un solo oggetto con un pezzo per colore. Il file è marcato come file Bambu e `Metadata/model_settings.config` assegna a ogni pezzo il numero del filamento. Pezzi con lo stesso colore condividono il filamento.
-- **Colori dei filamenti** (opzione): scrive anche `Metadata/project_settings.config` con colori, stampante e filamenti. Sostituisce i preset selezionati nello slicer.
+- **Colori dei filamenti** (opzione): scrive anche `Metadata/project_settings.config` con colori, stampante, processo e filamenti. Sostituisce i preset selezionati nello slicer. Acceso all'inizio per le stampanti in elenco, assente per quelle con misure proprie.
 - **3MF standard**: colori nel formato base del 3MF.
-- **STL**: uno per pezzo, con `colours.txt`.
+- **STL, un solo pezzo**: tutto fuso in un unico solido chiuso, per la resina o per un colore solo.
+- **STL, uno per pezzo**: con `colours.txt`.
 
-Il formato Bambu è stato scritto seguendo la documentazione disponibile e i file prodotti da altri progetti; **non è ancora stato aperto in Bambu Studio**. Se qualcosa non torna, lo zip di STL funziona con qualunque slicer.
+Il formato Bambu è stato scritto seguendo la documentazione disponibile e i file prodotti da altri progetti; **non è ancora stato aperto in Bambu Studio né in OrcaSlicer**, e nemmeno i nomi dei profili sono stati provati lì dentro. Se qualcosa non torna, lo zip di STL funziona con qualunque slicer.
 
 ### Dati
 
@@ -120,9 +132,10 @@ node test/detail.mjs
 node test/stencil.mjs
 node test/advice.mjs
 node test/store.mjs
+node test/shape.mjs
 ```
 
-Sette scene, dalla città intera all'angolo di strada: ogni pezzo è un solido chiuso, nessuna sovrapposizione, modello in un pezzo solo, cornice rotonda, fasce di quota, rotaie separate, laghi e fontane in piano, fianchi puliti, mura sottili conservate, modello a un filamento, file 3MF e STL coerenti. `detail.mjs` prova segnaletica, finestre e tetti su forme piccole (un incrocio a T, un muro, un edificio a L con cortile); `stencil.mjs` prova lo stencil su immagini sintetiche. Non serve `npm install`.
+Sette scene, dalla città intera all'angolo di strada: ogni pezzo è un solido chiuso, nessuna sovrapposizione, modello in un pezzo solo, cornice rotonda, fasce di quota, rotaie separate, laghi e fontane in piano, fianchi puliti, mura sottili conservate, modello a un filamento, file 3MF e STL coerenti. `detail.mjs` prova segnaletica, finestre e tetti su forme piccole (un incrocio a T, un muro, un edificio a L con cortile); `stencil.mjs` prova lo stencil su immagini sintetiche. `shape.mjs` controlla scalini, rotte, stampanti e file per ciascuna. Non serve `npm install`.
 
 ## Limiti noti
 
