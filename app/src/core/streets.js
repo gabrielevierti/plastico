@@ -81,7 +81,7 @@ export function planStreets({ roads, cars = [], trees = [], crossings = [], soli
       const tag = r.park && r.park[s ? 'right' : 'left'];
       if (tag === 'no') continue;
       const list = edgeCars(r, sides[i][s]), street = r.name ? byName.get(r.name) : [];
-      if (!tag && (r.cls === 'service' ? list.length < 3 : !(list.length >= 2 || (list.length === 1 && street.length >= 4)))) continue;
+      if (!tag && (r.cls === 'service' ? list.length < 5 : !(list.length >= 2 || (list.length === 1 && street.length >= 4)))) continue;
       const v = vote(list.length >= 3 ? list : street.length >= 3 ? street : list), kind = tag || v.kind;
       plan[s] = { kind, slant: v.slant, list, tagged: !!tag, ...row(kind, v.slant) };
     }
@@ -187,5 +187,8 @@ export function pavedWidth(photo, mPerPx, toPx, m, side, solid) {
     }
     if (why === 'kerb' || why === 'leaf') got.push(last);
   }
-  return got.length >= 8 && got.length > m.length / 2 * 0.15 ? median(got) : null;
+  if (got.length < 8 || got.length < m.length / 2 * 0.15) return null;
+  // a street has much the same width all along; yards, gravel and forecourts do not
+  got.sort((a, b) => a - b); const q = (f) => got[Math.floor(f * (got.length - 1))];
+  return q(0.75) - q(0.25) < 1.8 ? q(0.45) : null;
 }

@@ -319,7 +319,7 @@ const GREY_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', '
 const STONE_TYPES = new Set(['church', 'cathedral', 'chapel', 'civic', 'public', 'government', 'castle', 'monastery', 'temple', 'mosque', 'synagogue']);
 // Plaster tones of an ordinary street, picked per building so neighbours differ.
 // Unknown walls stay close to neutral, like the card of an architect's model: three quiet plasters.
-const PLASTER = ['#eadfc8', '#e0c9a4', '#eadfc8', '#d3b48c', '#e0c9a4'];
+const PLASTER = ['#efe0c0', '#e3c79a', '#efe0c0', '#d2ab7e', '#e3c79a'];
 
 /** Heights in metres, roof description and the colours this building would like. */
 export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, look = null) {
@@ -357,8 +357,8 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, 
     (GREY_TYPES.has(type) ? '#cbc6bc' : STONE_TYPES.has(type) ? '#d9d1c2' : PLASTER[Math.floor(seed * PLASTER.length)]);
   const pitched = shape !== 'flat';
   // flat roofs: gravel on most, dark felt on some
-  const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] || (look ? (pitched && look.tiled > 0.34 ? '#a9644a' : look.color) : null) ||
-    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#a9644a') : '#a5a49f');
+  const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] || (look ? (pitched && look.tiled > 0.34 ? '#ae6148' : look.color) : null) ||
+    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#ae6148') : '#a5a49f');
   return { h, min, known: levels > 0 || parseLength(tags.height) > 0, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type, seed,
     name: tags.name || tags['name:it'] || tags.official_name || null };
 }

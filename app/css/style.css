@@ -189,6 +189,8 @@ details:not(.group) summary { cursor: pointer; font-weight: 650; font-size: 13px
 
 .maplibregl-ctrl-attrib { font-size: 11px; }
 
+select { appearance: none; -webkit-appearance: none; min-height: 42px; padding-right: 34px !important; text-overflow: ellipsis; background: var(--card) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5 6 6.5 11 1.5' fill='none' stroke='%23586760' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") no-repeat right 12px center / 12px !important; }
+.group .field { gap: 7px; }
 body.app button { border-radius: 12px; border-color: #b9c5bd; }
 body.app button.primary { background: var(--step); border-color: var(--step); color: #17231e; }
 body.app button.primary:hover:not(:disabled) { filter: brightness(1.05); background: var(--step); color: #17231e; }

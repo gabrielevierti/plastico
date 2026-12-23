@@ -1,5 +1,5 @@
 // node test/aerial.mjs - reading an aerial photo, on a small painted one.
-import { vegetation, roofLook, isTile, findCars, leanOf, coarser } from '../app/src/core/aerial.js';
+import { vegetation, roofLook, isTile, findCars, leanOf, coarser, mainColours, placeTones } from '../app/src/core/aerial.js';
 let bad = 0; const ok = (c, m) => { console.log((c ? 'ok   ' : 'FAIL ') + m); if (!c) bad++; };
 const nx = 200, ny = 200, rgb = new Uint8Array(nx * ny * 3);
 const box = (x0, y0, x1, y1, c) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) rgb.set(c, 3 * (y * nx + x)); };
@@ -30,5 +30,7 @@ ok(!isTile(165, 160, 150) && !isTile(90, 88, 90), 'paving and asphalt are not ti
   const [lx, ly] = leanOf({ nx: w, ny: h, rgb: px }, houses, 0.5);
   ok(Math.abs(lx * 0.5 + 0.3) < 0.08 && Math.abs(ly * 0.5 - 0.3) < 0.08, `the lean of the photo is found: ${(lx * 0.5).toFixed(2)}, ${(ly * 0.5).toFixed(2)}`);
 }
+ok(mainColours([[180, 100, 75], [178, 104, 78], [230, 228, 220], [228, 230, 222], [70, 72, 76]].map((rgb) => ({ rgb, w: 1 })), 6).length === 3, 'five roofs of three kinds give three colours');
+{ const tones = placeTones(photo, [{ color: '#b0684c', area: 200 }], [], []); ok(/^#/.test(tones.green[0]) && tones.roofs.length === 1 && !tones.water, 'colours come from the photo only for what it shows'); }
 ok(coarser(photo, 0.25, 0.5).nx === 100, 'a finer photo is averaged down for the greenery');
 process.exit(bad ? 1 : 0);

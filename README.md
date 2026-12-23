@@ -64,6 +64,8 @@ I server pubblici di Overpass sono gratuiti e spesso occupati, quindi l'app li i
 
 Fino a 5 km di lato l'app legge Esri World Imagery nel browser e ne ricava quattro cose: colore di ogni tetto, tegole sì o no, prati e alberi, auto. La foto è ripresa un po' di lato, quindi i tetti alti vi appaiono spostati: `leanOf` stima lo spostamento per metro di altezza e lo corregge. I termini di Esri consentono di tracciare elementi vettoriali dall'immagine e chiedono l'attribuzione; la foto non viene salvata, mostrata né esportata. Prima di un uso commerciale o molto trafficato conviene rileggere quei termini. L'indirizzo è in un solo punto (`AERIAL` in `data.js`), così si può sostituire, e l'opzione si spegne dal passo 2.
 
+Con lo stile **Realistico** anche la tavolozza viene dalla foto (`placeTones`): tetti raggruppati in sei colori al massimo, verde, terreno, asfalto e acqua. I colori si leggono e si schiariscono, la foto non finisce mai sul modello.
+
 ### Geometria (`app/src/core/build.js`)
 
 Ogni colore è un solido chiuso calcolato con [Manifold](https://github.com/elalish/manifold). I livelli vengono scavati l'uno nell'altro, quindi due pezzi non occupano mai lo stesso volume.

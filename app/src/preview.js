@@ -264,11 +264,11 @@ export class Preview {
       roughness: wet ? 0.16 : l.id === 'roads' ? 0.95 : 0.82, envMapIntensity: wet ? 1.25 : 0.8,
     });
     if (wet) {
-      // Water: ripples from three drifting layers of noise. They calm down with distance, so the
-      // far side stays a clean sheet, and the sky tints the surface where you look along it.
-      const len = Math.max(3, Math.min(11, 18 * this.mmPerM));
-      const u = { wLen: { value: 1 / len }, wAmp: { value: this.textured ? 1 : 0 }, wTime: this.clock };
-      mat.roughness = 0.22;
+      // Water as model makers cast it: clear and light along the shore, deep and dark further out,
+      // a glossy skin with fine ripples. The distance from the shore comes from a small map.
+      const u = { wLen: { value: 1 / Math.max(1.5, Math.min(6, 9 * this.mmPerM)) }, wAmp: { value: this.textured ? 1 : 0 }, wTime: this.clock,
+        wShore: { value: this.shore || null }, wBox: { value: new THREE.Vector4(...(this.shoreBox || [0, 0, 1, 1])) }, wHas: { value: this.shore && l.id !== 'rivers' ? 1 : 0 } };
+      mat.roughness = 0.13; mat.envMapIntensity = 0.75;
       mat.userData.water = u;
       mat.onBeforeCompile = (sh) => {
         Object.assign(sh.uniforms, u);
@@ -276,33 +276,29 @@ export class Preview {
           .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWp = (modelMatrix * vec4(position, 1.0)).xyz;');
         sh.fragmentShader = sh.fragmentShader
           .replace('#include <common>', `#include <common>
-            varying vec3 vWp; uniform float wLen; uniform float wAmp; uniform float wTime;
+            varying vec3 vWp; uniform float wLen, wAmp, wTime, wHas; uniform sampler2D wShore; uniform vec4 wBox;
             float wH(vec2 p) { p = fract(p * vec2(123.34, 345.45)); p += dot(p, p + 34.345); return fract(p.x * p.y); }
-            // value noise with its gradient: x = height, yz = slope
-            vec3 wN(vec2 p) {
+            vec2 wN(vec2 p) {                                  // slope of a smooth noise
               vec2 i = floor(p), f = fract(p), w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0), d = 30.0 * f * f * (f * (f - 2.0) + 1.0);
               float a = wH(i), b = wH(i + vec2(1, 0)), c = wH(i + vec2(0, 1)), e = wH(i + vec2(1, 1));
-              float k = a - b - c + e;
-              return vec3(a + (b - a) * w.x + (c - a) * w.y + k * w.x * w.y, d * (vec2(b - a, c - a) + k * w.yx));
+              return d * (vec2(b - a, c - a) + (a - b - c + e) * w.yx);
             }`)
           .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
             {
               vec3 flatN = normalize(cross(dFdx(vWp), dFdy(vWp)));
-              if (flatN.z > 0.5) {
-                vec2 q = vWp.xy * wLen;
-                float px = length(fwidth(q));
+              if (abs(flatN.z) > 0.5) {
+                float deep = wHas > 0.5 ? texture2D(wShore, (vWp.xy - wBox.xy) / wBox.zw).r : 0.3;
+                vec3 base = diffuseColor.rgb, near = mix(base, vec3(0.42, 0.62, 0.58), 0.40), far = base * vec3(0.36, 0.52, 0.62);
+                diffuseColor.rgb = mix(mix(near, base, smoothstep(0.0, 0.32, deep)), far, smoothstep(0.22, 1.0, deep));
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.95, 0.93), 0.5 * wHas * (1.0 - smoothstep(0.0, 0.035, deep)));
+                vec2 q = vWp.xy * wLen; float px = length(fwidth(q));
                 mat2 r1 = mat2(0.8, 0.6, -0.6, 0.8), r2 = mat2(0.28, 0.96, -0.96, 0.28);
-                vec3 n1 = wN(q * vec2(0.55, 1.0) + vec2(0.10, 0.16) * wTime);
-                vec3 n2 = wN(r1 * q * 1.9 + n1.yz * 0.25 - vec2(0.17, 0.09) * wTime);
-                vec3 n3 = wN(r2 * q * 4.3 + n2.yz * 0.2 + vec2(0.12, -0.2) * wTime);
-                float f1 = 1.0 - smoothstep(0.25, 0.8, px), f2 = 1.0 - smoothstep(0.13, 0.42, px), f3 = 1.0 - smoothstep(0.06, 0.2, px);
-                vec2 g = n1.yz * vec2(0.55, 1.0) * 0.10 * f1 + (n2.yz * r1) * 0.055 * f2 + (n3.yz * r2) * 0.03 * f3;
-                vec3 nW = normalize(vec3(-g * wAmp, 1.0));
-                normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
-                float broad = wN(q * 0.13 + 7.0).x * 0.6 + wN(q * 0.31).x * 0.4;
+                vec2 g = wN(q + vec2(0.11, 0.07) * wTime) * (1.0 - smoothstep(0.2, 0.7, px)) * 0.030
+                  + (wN(r1 * q * 2.3 - vec2(0.13, 0.10) * wTime) * r1) * (1.0 - smoothstep(0.1, 0.35, px)) * 0.022
+                  + (wN(r2 * q * 5.1 + vec2(0.09, -0.15) * wTime) * r2) * (1.0 - smoothstep(0.05, 0.16, px)) * 0.012;
+                normal = normalize((viewMatrix * vec4(normalize(vec3(-g * wAmp, 1.0)), 0.0)).xyz);
                 float graze = pow(1.0 - clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), 4.0);
-                diffuseColor.rgb *= mix(1.0, 0.84 + 0.26 * broad, wAmp);
-                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.72, 0.84, 0.9), 0.55 * graze * wAmp);
+                diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.74, 0.86, 0.90), 0.6 * graze);
               }
             }`);
       };
@@ -330,6 +326,41 @@ export class Preview {
     return mat;
   }
 
+  /** How far every bit of open water lies from its shore, 0 .. 1, as a small texture over the model. */
+  mapShore(parts, info) {
+    if (this.shore) { this.shore.dispose(); this.shore = null; }
+    const list = parts.filter((l) => l.id === 'water' || l.id === 'sea');
+    if (!list.length) return;
+    const W = info.widthMm, H = info.heightMm, n = 384, nx = W >= H ? n : Math.max(16, Math.round(n * W / H)), ny = W >= H ? Math.max(16, Math.round(n * H / W)) : n;
+    const c = document.createElement('canvas'); c.width = nx; c.height = ny;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = g.strokeStyle = '#fff'; g.lineWidth = 1;
+    const X = (x) => (x / W + 0.5) * nx, Y = (y) => (y / H + 0.5) * ny;
+    for (const l of list) {
+      const p = l.positions, t = l.indices; g.beginPath();
+      for (let i = 0; i < t.length; i += 3) {
+        const a = 3 * t[i], b = 3 * t[i + 1], d = 3 * t[i + 2];
+        if ((p[b] - p[a]) * (p[d + 1] - p[a + 1]) - (p[b + 1] - p[a + 1]) * (p[d] - p[a]) < 1e-6) continue;      // tops only
+        g.moveTo(X(p[a]), Y(p[a + 1])); g.lineTo(X(p[b]), Y(p[b + 1])); g.lineTo(X(p[d]), Y(p[d + 1])); g.closePath();
+      }
+      g.fill(); g.stroke();
+    }
+    const px = g.getImageData(0, 0, nx, ny).data, far = 1e6, D = new Float32Array(nx * ny), rim = Math.ceil(1.6 / W * nx);
+    // the edge of the model is no shore: water goes on beyond it
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) D[j * nx + i] = px[4 * (j * nx + i) + 3] > 127 || i < rim || j < rim || i >= nx - rim || j >= ny - rim ? far : 0;
+    const relax = (k, q, w) => { if (D[q] + w < D[k]) D[k] = D[q] + w; }, R2 = Math.SQRT2;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) { const k = j * nx + i; if (i) relax(k, k - 1, 1); if (j) { relax(k, k - nx, 1); if (i) relax(k, k - nx - 1, R2); if (i < nx - 1) relax(k, k - nx + 1, R2); } }
+    for (let j = ny - 1; j >= 0; j--) for (let i = nx - 1; i >= 0; i--) { const k = j * nx + i; if (i < nx - 1) relax(k, k + 1, 1); if (j < ny - 1) { relax(k, k + nx, 1); if (i) relax(k, k + nx - 1, R2); if (i < nx - 1) relax(k, k + nx + 1, R2); } }
+    let most = 1; for (const v of D) if (v < far && v > most) most = v;
+    const reach = Math.max(6, Math.min(most, 0.3 * n)), F = new Uint16Array(nx * ny * 4), half = THREE.DataUtils.toHalfFloat, one = half(1);
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      let sum = 0, cnt = 0; for (let b = -1; b <= 1; b++) for (let a = -1; a <= 1; a++) { const x = i + a, y = j + b; if (x >= 0 && y >= 0 && x < nx && y < ny) { sum += Math.min(D[y * nx + x], reach); cnt++; } }
+      const o = 4 * (j * nx + i); F[o] = half(sum / cnt / reach); F[o + 3] = one;
+    }
+    this.shore = new THREE.DataTexture(F, nx, ny, THREE.RGBAFormat, THREE.HalfFloatType);
+    this.shore.minFilter = this.shore.magFilter = THREE.LinearFilter; this.shore.needsUpdate = true;
+    this.shoreBox = [-W / 2, -H / 2, W, H];
+  }
+
   /** The colour of a window opening: the wall, darker and bluer, or just the wall when patterns are off. */
   glassColor(wall) {
     const c = new THREE.Color(wall);
@@ -340,6 +371,7 @@ export class Preview {
   setLayers(parts, info, keepView = false) {
     this.clear();
     this.mmPerM = info.mmPerM || 1000 / (info.scale || 5000);
+    this.mapShore(parts, info);
     parts.forEach((l, order) => {
       const g = new THREE.BufferGeometry();
       if (SMOOTH.has(l.id)) {

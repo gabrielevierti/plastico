@@ -245,3 +245,45 @@ export function findCars(photo, mPerPx, where, along) {
   }
   return kept;
 }
+
+/** A photo is darker than a printed model on a table: open the shadows, keep the hue. */
+export const lift = (rgb, g = 0.74) => '#' + rgb.map((v) => Math.round(255 * Math.min(1, 1.02 * (v / 255) ** g)).toString(16).padStart(2, '0')).join('');
+const hexRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+const midRgb = (list) => [0, 1, 2].map((c) => { const v = list.map((p) => p[c]).sort((a, b) => a - b); return v[v.length >> 1]; });
+
+/** The few colours that best stand for many: [{ rgb, w }] -> at most k colours, the commonest first. */
+export function mainColours(items, k) {
+  if (!items.length) return [];
+  const far = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
+  const cs = [items.reduce((a, b) => (b.w > a.w ? b : a)).rgb.slice()];
+  while (cs.length < k) { let best = null, top = 700; for (const it of items) { const d = Math.min(...cs.map((c) => far(c, it.rgb))) * Math.min(1, it.w); if (d > top) { top = d; best = it; } } if (!best) break; cs.push(best.rgb.slice()); }
+  let size = [];
+  for (let n = 0; n < 12; n++) {
+    const sum = cs.map(() => [0, 0, 0, 0]);
+    for (const it of items) { let j = 0; cs.forEach((c, i) => { if (far(c, it.rgb) < far(cs[j], it.rgb)) j = i; }); for (let c = 0; c < 3; c++) sum[j][c] += it.rgb[c] * it.w; sum[j][3] += it.w; }
+    sum.forEach((t, i) => { if (t[3]) for (let c = 0; c < 3; c++) cs[i][c] = t[c] / t[3]; }); size = sum.map((t) => t[3]);
+  }
+  return cs.map((c, i) => ({ c, n: size[i] })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n).map((x) => x.c);
+}
+
+const blend = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
+/** The colours of the place itself. roofs: [{ color, area }]; onRoad and onWater: pixels known to lie there. */
+export function placeTones(photo, roofs, onRoad, onWater) {
+  const { nx, ny, rgb } = photo, st = Math.max(1, Math.floor(Math.sqrt(nx * ny / 60000))), leaf = [], bare = [], at = (x, y) => { const o = 3 * (y * nx + x); return [rgb[o], rgb[o + 1], rgb[o + 2]]; };
+  for (let y = 0; y < ny; y += st) for (let x = 0; x < nx; x += st) {
+    const c = at(x, y), l = luma(...c), g = greenness(...c);
+    if (g > 0.05 && c[1] > c[2] && l > 18) leaf.push([...c, l]); else if (g < 0.03 && l > 95 && l < 205 && c[0] >= c[2]) bare.push(c);
+  }
+  const pick = (pts, lo) => { const v = pts.filter((p) => p[0] >= 0 && p[1] >= 0 && p[0] < nx && p[1] < ny).map((p) => at(Math.floor(p[0]), Math.floor(p[1]))).filter((c) => luma(...c) > lo); return v.length > 20 ? midRgb(v) : null; };
+  const out = {};
+  if (leaf.length > 80) {
+    leaf.sort((a, b) => a[3] - b[3]); const part = (a, b) => midRgb(leaf.slice(Math.floor(leaf.length * a), Math.max(1, Math.floor(leaf.length * b))));
+    out.green = [lift(part(0.72, 1), 0.7), lift(part(0.4, 0.65), 0.7)]; out.trees = [lift(part(0.25, 0.55), 0.66), lift(part(0.05, 0.3), 0.68), '#5b4a3a'];
+  }
+  if (bare.length > 80) out.terrain = [lift(blend(midRgb(bare), [168, 158, 140], 0.45), 0.6)];
+  const road = pick(onRoad, 40), water = pick(onWater, 4);
+  if (road) { const l = luma(...road); out.roads = [lift(blend(road, [l, l, l * 0.98], 0.75), 0.86)]; }      // asphalt is grey, whatever the light does to it
+  if (water) { const c = lift(blend(water, [30, 62, 78], 0.45), 0.66); /* the glare of the sky, taken off */ out.water = [c]; out.sea = [c]; out.rivers = [c]; }
+  const r = mainColours(roofs.map((q) => ({ rgb: hexRgb(q.color), w: Math.max(0.2, q.area / 150) })), 6); if (r.length) out.roofs = r.map((c) => lift(c.map(Math.round), 0.84));
+  return out;
+}

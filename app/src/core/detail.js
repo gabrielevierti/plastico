@@ -97,7 +97,7 @@ export function roadMarkings({ roads, crossings, s, lw, edges = true }) {
       const others = [...n.ends.filter((x) => x !== e).map((x) => x.ri), ...n.through];
       const yields = n.through.length > 0 || others.some((ri) => (PRIORITY[roads[ri].cls] ?? 1) > pr);
       // a way that leaves the junction one-way has nobody waiting on it
-      if (!yields || (r.oneway && e.first) || r.w < 3.2 * lw || m.length < n.r * 2 + barT * 3) continue;
+      if (!yields || (r.oneway && e.first) || r.w < 6 * lw || r.cls === 'service' || m.length < n.r * 2 + barT * 3) continue;
       const d = n.r + barT * 0.5;
       const q = pointAt(m, e.first ? d : m.length - d);
       // towards the junction; the lane on the right of that direction waits
@@ -125,7 +125,7 @@ export function roadMarkings({ roads, crossings, s, lw, edges = true }) {
     if (near.d > r.w) continue;
     const hw = r.w / 2 - Math.max(0.25 * s, 0.2);
     const n = Math.floor((2 * hw + sw) / (2 * sw));
-    if (n < 2) continue;
+    if (n < 4) continue;
     const q = pointAt(m, near.at), u = q.u, v = [-u[1], u[0]];
     const len = Math.max(3.2 * s, sw * 2.4) / 2;
     for (let k = 0; k < n; k++) {
@@ -140,7 +140,7 @@ export function roadMarkings({ roads, crossings, s, lw, edges = true }) {
 
   // --- lines along the road --------------------------------------------------------
   const dashL = Math.max(3 * s, lw * 3), gapL = Math.max(4.5 * s, lw * 3.5);
-  const solid = (pts, w) => { for (let i = 0; i + 1 < pts.length; i++) push(lines, quad(pts[i], pts[i + 1], w / 2)); };
+  const solid = (pts, w) => { for (let i = 0; i + 1 < pts.length; i++) { push(lines, quad(pts[i], pts[i + 1], w / 2)); if (i) lines.push(disc(pts[i], w / 2)); } };      // a round joint, or bends open up like a comb
   const dashed = (m, d0, d1, off) => {
     const n = Math.max(1, Math.round((d1 - d0 + gapL) / (dashL + gapL)));
     const pitch = (d1 - d0 + gapL) / n, on = pitch - gapL;
@@ -151,7 +151,7 @@ export function roadMarkings({ roads, crossings, s, lw, edges = true }) {
     const m = ms[ri];
     const lanes = r.lanes || (r.oneway ? 1 : 2);
     const lined = r.lined || LINED.has(r.cls) || (r.lanes >= 2 && (PRIORITY[r.cls] ?? 0) >= 3);
-    if (!lined || m.length < dashL * 2) return;
+    if (!lined || r.cls === 'service' || r.w < lw * 6 || m.length < dashL * 2) return;      // a line is one pass of the nozzle: on a narrow street it would swallow the lanes
     const room = r.w - 2 * Math.max(0.3 * s, 0.25);
     const lane = room / Math.max(1, lanes);
     if (lane < lw * 2.6) return;                       // too narrow to tell a line from the road
@@ -178,7 +178,7 @@ export function roadMarkings({ roads, crossings, s, lw, edges = true }) {
       const side = Math.floor(lanes / 2);
       for (let k = 1; k < side; k++) { run(k * lane, false, true); run(-k * lane, false, true); }
     } else for (let k = 1; k < lanes; k++) run((k - lanes / 2) * lane, false, true);
-    if (edges && r.w >= lw * 9) {
+    if (edges && r.w >= lw * 12 && LINED.has(r.cls)) {
       const off = r.w / 2 - Math.max(0.3 * s, 0.25) - lw / 2;
       solid(shift(m.line, off), lw); solid(shift(m.line, -off), lw);
     }

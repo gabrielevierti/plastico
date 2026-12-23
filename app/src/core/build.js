@@ -5,7 +5,7 @@
 import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing } from './geo.js';
 import { parseOsm, stitch, buildingInfo, nearestColor, hash } from './osm.js';
 import { planStreets, lotBays, pavedWidth } from './streets.js';
-import { vegetation, roofLook, coarser, leanOf, findCars } from './aerial.js';
+import { vegetation, roofLook, coarser, leanOf, findCars, placeTones, lift } from './aerial.js';
 import { seaPolygons } from './coast.js';
 import { roadMarkings, windowBoxes, boxesSolid, hipRoof, streetFurniture, parkingBays, placeBoats, boatSolids } from './detail.js';
 
@@ -28,22 +28,23 @@ export const DEFAULTS = {
   waves: false,          // lakes and sea printed with low waves instead of flat
   facade: 'floors',      // 'plain', 'floors' (a fine groove at every storey) or 'windows' (invented openings)
   photo: true,           // roofs, lawns, trees and cars from the aerial photo, when one is given
+  tones: false,          // the colours of the place itself, read from the photo, instead of the palette
   traffic: false,        // invented cars, buses and trams on top of the ones the photo shows
   roofDetails: true,     // parapets and rooftop volumes on flat roofs, at close scales
   layers: {
-    terrain: { on: true, colors: ['#e3dccb'] },
+    terrain: { on: true, colors: ['#ebdfc6'] },
     urban: { on: true, colors: ['#d6c3a6'], raise: 0.2 },
-    green: { on: true, colors: ['#a8b98a', '#86a06f'], raise: 0.4 },
-    water: { on: true, colors: ['#7fadbf'], raise: 0 },
-    rivers: { on: true, colors: ['#74a2b6'], raise: -0.4 },
-    sea: { on: true, colors: ['#6797ad'], raise: 0 },
-    roads: { on: true, colors: ['#6c777b'], raise: -0.2 },
-    paths: { on: true, colors: ['#d0c7b5'], raise: 0.1 },
+    green: { on: true, colors: ['#a9b987', '#86a169'], raise: 0.4 },
+    water: { on: true, colors: ['#5a9ab2'], raise: 0 },
+    rivers: { on: true, colors: ['#5a9ab2'], raise: -0.4 },
+    sea: { on: true, colors: ['#5092ac'], raise: 0 },
+    roads: { on: true, colors: ['#626c70'], raise: -0.2 },
+    paths: { on: true, colors: ['#d9cbae'], raise: 0.1 },
     markings: { on: true, colors: ['#e9e6de'] },
     rails: { on: true, colors: ['#a9abab', '#9b9184'] },
-    buildings: { on: true, colors: ['#eadfc8', '#e0c9a4', '#d3b48c'] },
-    roofs: { on: true, colors: ['#a9644a', '#b3b2aa', '#e6e1d5', '#6f787b'] },
-    trees: { on: true, colors: ['#6f8c5a', '#567549', '#6f5a45'] },
+    buildings: { on: true, colors: ['#efe0c0', '#e3c79a', '#d2ab7e'] },
+    roofs: { on: true, colors: ['#ae6148', '#a3a9a8', '#ebe3d1', '#69747a'] },
+    trees: { on: true, colors: ['#718e59', '#55764a', '#705a43'] },
     barriers: { on: true, colors: ['#74797a', '#cfc8ba', '#6f8258'] },
     vehicles: { on: true, colors: ['#e6e5e1', '#8d9093', '#45484c', '#9c3b33', '#3c5a78'] },
     furniture: { on: false, colors: ['#5a5d60', '#9c4a3c'] },
@@ -52,7 +53,7 @@ export const DEFAULTS = {
 };
 
 export const LAYER_ORDER = ['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'barriers', 'vehicles', 'furniture', 'boats'];
-export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 4, trees: 3, barriers: 3, vehicles: 5, furniture: 2, boats: 2 };
+export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 6, trees: 3, barriers: 3, vehicles: 5, furniture: 2, boats: 2 };
 
 export const DETAIL_FACTORS = [0.5, 0.7, 1, 1.45, 2.1];
 /** How much finer than a 0.4 mm nozzle this printer draws (1 = 0.4 mm nozzle, 0.5 = resin or a 0.2 mm nozzle). */
@@ -295,6 +296,25 @@ export function buildModel(M, input, progress = () => {}) {
   const ringArea = (r) => Math.abs(r.reduce((t, p, i) => { const q = r[(i + 1) % r.length]; return t + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
   // the photo sees tall roofs a few metres away from their footprint: find out which way, and how much
   const lean = photo ? leanOf(photo, feats.buildings.map((b) => ({ ring: b.rings[0].map(toPx), h: buildingInfo(b, P.levelHeightM, false, ringArea(b.rings[0]) / (s * s)).h })), mpp) : [0, 0];
+  const looks = new Map();
+  const lookOf = (b) => {
+    if (!photo) return null;
+    if (!looks.has(b.id)) { const h = buildingInfo(b, P.levelHeightM, false, ringArea(b.rings[0]) / (s * s)).h; looks.set(b.id, roofLook(photo, b.rings[0], (p) => { const q = toPx(p); return [q[0] + lean[0] * h, q[1] + lean[1] * h]; }, b.rings.slice(1))); }
+    return looks.get(b.id);
+  };
+  let tones = null;
+  if (P.tones && photo) {
+    const roofs = feats.buildings.map((b) => ({ look: lookOf(b), area: ringArea(b.rings[0]) / (s * s) })).filter((x) => x.look).map((x) => ({ color: x.look.color, area: x.area }));
+    const onRoad = feats.roads.filter((q) => q.rank > 0 || q.kerb).flatMap((q) => q.line.slice(1).flatMap((p, i) => [0.2, 0.5, 0.8].map((t) => toPx([q.line[i][0] + (p[0] - q.line[i][0]) * t, q.line[i][1] + (p[1] - q.line[i][1]) * t]))));
+    const onWater = [], wet = feats.lakes.filter((f) => !f.basin);
+    if (wet.length) for (let j = 0; j < 40; j++) for (let i = 0; i < 40; i++) {
+      const p = [(i + 0.5) / 40 * W - W / 2, (j + 0.5) / 40 * H - H / 2]; let odd = false;
+      for (const f of wet) for (const ring of f.rings) for (let a = 0, b = ring.length - 1; a < ring.length; b = a++) if ((ring[a][1] > p[1]) !== (ring[b][1] > p[1]) && p[0] < (ring[b][0] - ring[a][0]) * (p[1] - ring[a][1]) / (ring[b][1] - ring[a][1]) + ring[a][0]) odd = !odd;
+      if (odd) onWater.push(toPx(p));
+    }
+    tones = placeTones(photo, roofs, onRoad, onWater);
+    for (const [id, colors] of Object.entries(tones)) L[id].colors = colors.slice(0, MAX_COLORS[id]);
+  }
   let seenCars = [], streets = null;
   const parked = [];
   if (photo && mpp <= 0.42) {
@@ -445,10 +465,10 @@ export function buildModel(M, input, progress = () => {}) {
       for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = j * w + i; if (i) relax(k, k - 1, 1); if (j) { relax(k, k - w, 1); if (i) relax(k, k - w - 1, 1.414); if (i < w - 1) relax(k, k - w + 1, 1.414); } }
       for (let j = h - 1; j >= 0; j--) for (let i = w - 1; i >= 0; i--) { const k = j * w + i; if (i < w - 1) relax(k, k + 1, 1); if (j < h - 1) { relax(k, k + w, 1); if (i) relax(k, k + w - 1, 1.414); if (i < w - 1) relax(k, k + w + 1, 1.414); } }
       for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
-        const t = d[j * w + i] / (R + 1);
+        const t = Math.max(0, d[j * w + i] - 1.6) / (R + 1);      // the first cells of the bank are level too, or the shore turns out like a saw
         if (t >= 1) continue;
         const g = (j + j0) * nx + i + i0, m = t * t * (3 - 2 * t);
-        grid.z[g] = t === 0 ? level + deck : grid.z[g] > level ? level + deck + (grid.z[g] - level - deck) * m : grid.z[g];
+        grid.z[g] = level + deck + (grid.z[g] - level - deck) * m;
       }
     }
   }
@@ -585,6 +605,12 @@ export function buildModel(M, input, progress = () => {}) {
     bayXS = streets && streets.bays.length ? M.CrossSection.union(streets.bays.map((b) => M.CrossSection.evenOdd([b.ring]))).offset(0.04, 'Miter') : null;
     roadXS = join(join(strokeAll(roads, (f) => f.w), unionAreas(areas)), bayXS);
     if (roadXS) {
+      // scraps of ground caught between two carriageways are asphalt, not islands
+      const small = Math.max(50 * s * s, 2.5), rings = roadXS.toPolygons(), area = (q) => q.reduce((t, p, i) => { const n = q[(i + 1) % q.length]; return t + p[0] * n[1] - n[0] * p[1]; }, 0) / 2;
+      const kept = rings.filter((q) => { const a = area(q); return a > 0 || -a > small; });
+      if (kept.length < rings.length) roadXS = M.CrossSection.evenOdd(kept);
+    }
+    if (roadXS) {
       // close the notches where two streets meet: junctions get rounded kerbs
       const fill = Math.min(0.5, Math.max(0.15, 1.2 * s));
       roadXS = minus(clip(roadXS.offset(fill, 'Round').offset(-fill, 'Round')), bXS, tracksXS);
@@ -599,12 +625,23 @@ export function buildModel(M, input, progress = () => {}) {
     const marks = roadMarkings({ roads, crossings: feats.crossings, s, lw, edges: lod.edgeLines });
     let xs = marks.lines.length ? M.CrossSection.nonZero(marks.lines) : null;
     if (xs && marks.clear.length) xs = xs.subtract(M.CrossSection.nonZero(marks.clear));
+    if (xs && roads.length < 600) {
+      // where two streets run into each other the lines of both would cross: leave plain asphalt
+      let seen = null, twice = null;
+      const joints = new Map(), jk = (p) => Math.round(p[0] * 25) + ':' + Math.round(p[1] * 25);
+      for (const q of roads) for (const p of [q.raw[0], q.raw[q.raw.length - 1]]) { const k = jk(p); if (!joints.has(k)) joints.set(k, { p, n: 0, w: 0 }); const o = joints.get(k); o.n++; o.w = Math.max(o.w, q.w); }
+      for (const q of roads) { const one = strokeAll([q], (f) => f.w * 0.96); if (!one) continue; if (seen) twice = join(twice, seen.intersect(one)); seen = join(seen, one); }
+      // one street mapped in two pieces overlaps itself at the joint: that is no crossing
+      const ends = [...joints.values()].filter((o) => o.n === 2).map((o) => M.CrossSection.circle(o.w * 0.75, 20).translate(o.p[0], o.p[1]));
+      if (twice && ends.length) twice = twice.subtract(M.CrossSection.union(ends));
+      if (twice && !twice.isEmpty()) xs = xs.subtract(twice.offset(lw * 0.5, 'Round'));
+    }
     for (const lot of s >= 0.12 ? feats.parkings : []) { const box = orientedBox(lot.rings[0]); if (box) marks.blocks.push(...parkingBays(box, s, lw)); }
     // the bays along the street: a line on either side of every place
     if (streets) {
       const bays = new Set(streets.bays.map((b) => b.road + ':' + b.k + ':' + b.kind + ':' + (b.side || 0))), stroke = (a, b) => { const q = []; strokePolys([a, b], lw / 2, q); marks.blocks.push(...q); };
       for (const b of streets.bays) {
-        const [p, q, r, t] = b.ring; if (Math.hypot(q[0] - p[0], q[1] - p[1]) < lw * 3.2) continue;
+        const [p, q, r, t] = b.ring; if (Math.hypot(q[0] - p[0], q[1] - p[1]) < lw * 3.2 || Math.hypot(t[0] - p[0], t[1] - p[1]) < lw * 3.4) continue;
         stroke(p, t); if (!bays.has(b.road + ':' + (b.k + 1) + ':' + b.kind + ':' + (b.side || 0))) stroke(q, r);
         if (b.kind === 'parallel') stroke(p, q);
       }
@@ -613,7 +650,7 @@ export function buildModel(M, input, progress = () => {}) {
     if (xs) {
       markXS = xs.intersect(roadXS.offset(-Math.max(0.2 * fine, 0.12), 'Miter'));
       // a dash cut short by a kerb or a junction is a crumb: drop what is smaller than a proper dash
-      const keep = markXS.decompose().filter((c) => c.area() >= lw * lw * 1.6);
+      const keep = markXS.decompose().filter((c) => c.area() >= lw * lw * 3);
       markXS = keep.length ? M.CrossSection.nonZero(keep.flatMap((c) => c.toPolygons())) : null;
       if (empty(markXS)) markXS = null;
     }
@@ -823,9 +860,10 @@ export function buildModel(M, input, progress = () => {}) {
       for (const p of ring) { const g = grid.at(p[0], p[1]); gSum += g; if (g < gMin) gMin = g; if (g > gMax) gMax = g; }
       const ground = gSum / ring.length;
       const areaHere = xs.area() / (s * s);
-      const look = photo ? roofLook(photo, ring, (p) => { const q = toPx(p), h = buildingInfo(b, P.levelHeightM, false, areaHere).h; return [q[0] + lean[0] * h, q[1] + lean[1] * h]; }, b.rings.slice(1)) : null;
+      const look = lookOf(b);
       if (look) stats.looked++;
       const info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes, areaHere, look);
+      if (tones && look && !b.tags['roof:colour']) info.roofColor = lift([1, 3, 5].map((i) => parseInt(look.color.slice(i, i + 2), 16)), 0.84);
       // On a slope a building must still stand clear of the ground on its uphill side.
       const top = Math.max(ground + info.h * hScale, gMax + 0.55 * info.h * hScale);
       if (top - ground < 0.3) continue;
@@ -1301,7 +1339,7 @@ export function buildModel(M, input, progress = () => {}) {
     info: {
       widthMm: W, heightMm: H, topMm: Math.max(...layers.map((l) => maxZ(l.positions))),
       scale: 1000 / s, mmPerM: s, widthM: proj.widthM, heightM: proj.heightM,
-      elevMin: eMin, elevMax: eMax, shaped, lod, ...stats, fine, tooSmall,
+      elevMin: eMin, elevMax: eMax, shaped, lod, ...stats, fine, tooSmall, tones,
       finest: { line: markXS ? Math.max(0.15 * s, 0.42 * fine) : 0, window: stats.windows ? Math.max(1.15 * s, resin ? 0.28 : 0.5 * Math.min(1, fine)) : 0, pole: stats.furniture ? Math.max(0.25 * s, 0.8 * fine) : 0, rail: tracksXS && lod.twoRails ? Math.max(0.12 * s, 0.42 * fine) : 0 },
       names: names.filter((n) => n.ring && n.ring.length > 2).map((n) => ({ name: n.name, kind: n.kind, ring: simplifyLine(n.ring, 0.1).map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]) })),
       counts: Object.fromEntries(Object.entries(feats).map(([k, v]) => [k, v.length])),

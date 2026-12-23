@@ -36,12 +36,12 @@ const PRESETS = {
   full: () => Object.fromEntries(Object.entries(DEFAULTS.layers).map(([id, L]) => [id, L.colors.slice()])),
 };
 // Four starting points: colours first, then the few settings that make the difference.
-const NEUTRAL = { ...PRESETS.full(), terrain: ['#ddd8cb'], urban: ['#cdc5b8'], green: ['#9ca685', '#788a67'], water: ['#86a5b3'], rivers: ['#7b9cac'], sea: ['#6f92a5'], roads: ['#83837f'], paths: ['#c9c4b9'],
-  buildings: ['#e8e3d8', '#d9d1c2', '#cbc6bc'], roofs: ['#99614c', '#b5b3ac', '#dedbd3', '#77787a'], trees: ['#657a58', '#4e6446', '#6b5744'] };
+const NEUTRAL = { ...PRESETS.full(), terrain: ['#ddd8cb'], urban: ['#cdc5b8'], green: ['#8b9670', '#66774f'], water: ['#4f7c8c'], rivers: ['#4f7c8c'], sea: ['#43707f'], roads: ['#6b6a66'], paths: ['#c9c4b9'],
+  buildings: ['#e8e3d8', '#d9d1c2', '#cbc6bc'], roofs: ['#8f5340', '#a5a29a', '#d6d2c8', '#5f6062'], trees: ['#53683f', '#3c5133', '#5b4a3a'] };
 const CARD = '#f1efe9', FELT = '#dcdad3', LEAD = '#a9aaa7';
 const LOOKS = {
-  plastico: { colors: () => PRESETS.full(), facade: 'floors', off: [], dots: ['#e0c9a4', '#a9644a', '#6c777b', '#86a06f', '#7fadbf'] },
-  real: { colors: () => NEUTRAL, facade: 'floors', off: [], dots: ['#d9d1c2', '#99614c', '#83837f', '#788a67', '#86a5b3'] },
+  plastico: { colors: () => PRESETS.full(), facade: 'floors', off: [], dots: ['#e3c79a', '#ae6148', '#626c70', '#86a169', '#5a9ab2'] },
+  real: { colors: () => NEUTRAL, facade: 'floors', off: [], tones: true, dots: ['#d9d1c2', '#8f5340', '#6b6a66', '#5c6f45', '#3f6876'] },
   studio: { colors: () => ({ terrain: [FELT], urban: [CARD], green: ['#cdd0c4'], water: ['#bcc6c9'], rivers: ['#bcc6c9'], sea: ['#bcc6c9'], roads: [LEAD], paths: [CARD], markings: [CARD], rails: [LEAD], buildings: [CARD], roofs: [CARD], trees: ['#b9bfae'],
     barriers: [LEAD], vehicles: [CARD, LEAD], furniture: [LEAD], boats: [CARD, LEAD] }), facade: 'plain', off: ['vehicles'], dots: [CARD, FELT, LEAD, '#b9bfae', '#bcc6c9'] },
   land: { colors: () => ({ ...PRESETS.full(), terrain: ['#e3dccb', '#c9b790', '#a89470', '#efece4'] }), facade: 'plain', off: ['vehicles', 'barriers'], zExag: 2.2, dots: ['#e3dccb', '#c9b790', '#a89470', '#86a06f', '#7fadbf'] },
@@ -55,6 +55,9 @@ function applyLook(name) {
     if (L.raise !== undefined) L.raise = RAISE[id];
   }
   state.params.facade = look.facade;
+  state.params.tones = !!look.tones;
+  // the parts already on the table change colour at once; the new model follows
+  if (state.model) for (const part of state.model.layers) { const L = state.params.layers[part.id]; if (!L) continue; part.color = L.colors[Math.min(part.k, L.colors.length - 1)]; if (preview) preview.setColor(part.key, part.color); }
   $('zExag').value = look.zExag || 1.5;
   updateSize(); renderLooks(); renderLayers(); markStale();
 }
@@ -68,7 +71,7 @@ function renderLooks() {
   }));
 }
 function applyPreset(name) {
-  state.look = name === 'full' ? 'plastico' : ''; renderLooks();
+  state.look = name === 'full' ? 'plastico' : ''; state.params.tones = false; renderLooks();
   const wet = !!state.model && state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
   const set = PRESETS[name](wet);
   state.mono = name === 'one';
@@ -604,7 +607,7 @@ function renderLayers() {
         L.colors[k] = input.value;
         const part = state.model && state.model.layers.find((x) => x.id === id && x.k === k);
         if (part) { part.color = input.value; if (preview) preview.setColor(part.key, input.value); }
-        state.preset = '';
+        state.preset = ''; state.params.tones = false;
         renderFilaments(); renderStats(); renderExport();
       });
       input.addEventListener('change', () => { if (REASSIGN.has(id) && L.colors.length > 1) markStale(); });
@@ -613,10 +616,10 @@ function renderLayers() {
     if (MAX_COLORS[id] > 1 && !state.mono) {
       const add = el('button', { type: 'button', textContent: '+', title: t('addColor'), disabled: L.colors.length >= MAX_COLORS[id] });
       add.setAttribute('aria-label', `${t('L_' + id)}: ${t('addColor')}`);
-      add.addEventListener('click', () => { const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); state.preset = ''; renderLayers(); markStale(); });
+      add.addEventListener('click', () => { state.params.tones = false; const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); state.preset = ''; renderLayers(); markStale(); });
       const rem = el('button', { type: 'button', textContent: '−', title: t('removeColor'), disabled: L.colors.length <= 1 });
       rem.setAttribute('aria-label', `${t('L_' + id)}: ${t('removeColor')}`);
-      rem.addEventListener('click', () => { L.colors.pop(); state.preset = ''; renderLayers(); markStale(); });
+      rem.addEventListener('click', () => { state.params.tones = false; L.colors.pop(); state.preset = ''; renderLayers(); markStale(); });
       sw.append(add, rem);
     }
     row.append(sw);
@@ -859,6 +862,8 @@ async function generate() {
     warnings.push(...result.warnings);
     const sameArea = !!state.model && state.modelKey === key;
     state.model = { layers: result.layers, info: result.info };
+    // colours read from the photo take their place in the list, where they can be changed like any other
+    if (params.tones && state.params.tones && result.info.tones) { for (const [id, colors] of Object.entries(result.info.tones)) state.params.layers[id].colors = colors.slice(0, MAX_COLORS[id]); renderLayers(); }
     state.modelKey = key;
     state.noOsm = warnings.includes('noOsm');
     ensurePreview();
