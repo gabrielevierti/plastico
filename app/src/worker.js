@@ -6,7 +6,7 @@ import { buildModel } from './core/build.js';
 
 self.onmessage = async (e) => {
   try {
-    const { bbox, shape, dem, osmText, elements, params } = e.data;
+    const { bbox, shape, dem, aerial, osmText, elements, params } = e.data;
     const M = await Module();
     M.setup();
     self.postMessage({ type: 'progress', key: 'parse' });
@@ -18,7 +18,7 @@ self.onmessage = async (e) => {
       return !b || (b.maxlon >= bbox.w - mx && b.minlon <= bbox.e + mx && b.maxlat >= bbox.s - my && b.minlat <= bbox.n + my);
     };
     const els = elements || (osmText ? JSON.parse(osmText).elements.filter(near) : []);
-    const res = buildModel(M, { bbox, shape, dem, elements: els, params }, (key) => self.postMessage({ type: 'progress', key }));
+    const res = buildModel(M, { bbox, shape, dem, aerial, elements: els, params }, (key) => self.postMessage({ type: 'progress', key }));
     const transfer = [];
     for (const l of res.layers) transfer.push(l.positions.buffer, l.indices.buffer);
     self.postMessage({ type: 'done', layers: res.layers, info: res.info, warnings: res.warnings }, transfer);

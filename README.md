@@ -6,12 +6,11 @@ Mappe in rilievo a colori da stampare in 3D. Scegli una zona sulla mappa, Plasti
 
 ![Plastico](landing/shots/og.jpg)
 
-| Milano, CityLife (1:4957) | Como (1:9156) |
-| --- | --- |
-| ![CityLife](landing/shots/real-citylife.webp) | ![Como](landing/shots/real-como.webp) |
-| ![Lago](landing/shots/real-lago.webp) | ![Valle](landing/shots/real-valle.webp) |
 
-Le quattro immagini sono schermate dell'app con dati reali.
+| ![Lago](landing/shots/real-lago.webp) | ![Valle](landing/shots/scale-c.webp) |
+| --- | --- |
+
+Due schermate dell'app con dati reali.
 
 Sito statico: nessuna installazione, nessun account, nessun passaggio di build. Tutto il calcolo avviene nel browser.
 
@@ -22,7 +21,6 @@ python3 -m http.server 8080
 ```
 
 - `http://localhost:8080/` è la pagina di presentazione, `http://localhost:8080/app/` è l'app.
-- `http://localhost:8080/app/?demo` apre una città inventata che non usa la rete. Parametri utili: `size=380` (lato in metri), `center=120,40`, `vehicles`, `step=2`, `tilt=0.3` (la città su un versante ripido), `z=2.5` (esagerazione del rilievo), `preset=one`.
 - `http://localhost:8080/app/?map=blank` apre l'app con una mappa vuota, per provare il disegno dell'area senza rete.
 - Non funziona aprendo i file con doppio clic: moduli e worker richiedono un server, anche locale.
 
@@ -49,7 +47,7 @@ tools/                script per rifare il modello e le immagini della presentaz
 ### I tre passi
 
 1. **Area**: rettangolo, cerchio, esagono, una sagoma presa da un'immagine (stencil) oppure un contorno disegnato. Il disegno si fa a mano libera (tieni premuto e trascina: al rilascio la forma si chiude) o un punto alla volta; a forma chiusa i punti si trascinano, se ne aggiungono dai punti a metà lato e si tolgono con un doppio clic. Ogni forma pronta si può trasformare in punti da ritoccare. La dimensione decide cosa viene chiesto alla mappa: fino a 5 km scala urbana, fino a 30 km territorio, fino a 80 km rilievo, centri abitati, strade maggiori e acqua.
-2. **Modello**: dimensioni (larghezza fino a 256 mm, tipo di stampante, base, esagerazione del rilievo, altezza degli edifici, tetti, finestre), livelli e colori (quattordici livelli, tavolozze pronte da 1, 4 e 8 filamenti) e luce (direzione e altezza del sole, ombre, trame leggere). Il modello si genera e si aggiorna da solo. Quando cambia l'area l'anteprima resta coperta finché il nuovo modello non è pronto. Passando sopra un edificio, un lago o un parco che ha un nome sulla mappa, il nome compare.
+2. **Modello**: dimensioni (larghezza fino a 256 mm, tipo di stampante, base, esagerazione del rilievo, altezza degli edifici, tetti, facciate, foto aerea), livelli e colori (quattordici livelli, tavolozze pronte da 1, 4 e 8 filamenti) e luce (direzione e altezza del sole, ombre, trame leggere). Il modello si genera e si aggiorna da solo. Quando cambia l'area l'anteprima resta coperta finché il nuovo modello non è pronto. Passando sopra un edificio, un lago o un parco che ha un nome sulla mappa, il nome compare.
 3. **Esporta**: 3MF per Bambu Studio e OrcaSlicer, 3MF standard, STL per pezzo.
 
 Lo stencil (`app/src/stencil.js`) accetta un contorno su fondo uniforme, una figura piena o un ritaglio su fondo trasparente: separa il tratto dal fondo, riempie ciò che il tratto racchiude e ne segue il bordo esterno. Un contorno aperto viene rifiutato con un messaggio.
@@ -62,6 +60,10 @@ Il cursore **Livello di dettaglio** sposta la scala da cui compaiono le cose (da
 
 I server pubblici di Overpass sono gratuiti e spesso occupati, quindi l'app li interroga il meno possibile (`app/src/store.js`): ogni scaricamento copre il 15% in più per lato, resta nel browser per 30 giorni (fino a 180 MB) e serve anche le zone contenute al suo interno. Cambiare dimensioni, colori o dettaglio non fa richieste. Le altimetrie restano salvate. Si riparte dal server che ha risposto l'ultima volta. «Riscarica i dati della mappa», in fondo al passo 2, forza l'aggiornamento.
 
+### La foto aerea (`app/src/core/aerial.js`)
+
+Fino a 5 km di lato l'app legge Esri World Imagery nel browser e ne ricava tre cose: colore di ogni tetto, tegole sì o no, prati e alberi. I termini di Esri consentono di tracciare elementi vettoriali dall'immagine e chiedono l'attribuzione; la foto non viene salvata, mostrata né esportata. Prima di un uso commerciale o molto trafficato conviene rileggere quei termini. L'indirizzo è in un solo punto (`AERIAL` in `data.js`), così si può sostituire, e l'opzione si spegne dal passo 2.
+
 ### Geometria (`app/src/core/build.js`)
 
 Ogni colore è un solido chiuso calcolato con [Manifold](https://github.com/elalish/manifold). I livelli vengono scavati l'uno nell'altro, quindi due pezzi non occupano mai lo stesso volume.
@@ -72,19 +74,18 @@ Ogni colore è un solido chiuso calcolato con [Manifold](https://github.com/elal
 | Muri | Impronte OSM esatte, cortili compresi. Mura, portici e corpi più sottili di 1 mm vengono ingrossati quanto basta invece di sparire; dove un edificio è descritto a parti, ciò che le parti non coprono resta. |
 | Centri abitati | Dove gli edifici sono troppo piccoli da stampare, le aree edificate della mappa diventano macchie in leggero rilievo. |
 | Muri (altezze e colori) | Altezza da `height`, poi `building:levels`, poi dal tipo. Colore da `building:colour` o `building:material`, altrimenti una tinta d'intonaco scelta per edificio. Ogni edificio va al colore più vicino tra quelli della tavolozza. |
-| Tetti | Forma da `roof:shape`. Dove manca, le case piccole e basse (fino a 380 m² e 10,5 m) prendono un tetto a padiglione, il resto resta piano; l'opzione si può spegnere. Su qualunque pianta, cortili compresi, le falde sono vere superfici inclinate (`hipRoof` in `detail.js`): il contorno si restringe a livelli e ogni livello è raccordato al successivo. Comignoli da 1:3300. I tetti piani hanno il loro colore, parapetto e volumi tecnici. |
-| Finestre | Da 1:3000 (1:6000 con la resina): aperture scavate nei muri, in file per piano contate dal terreno a monte, solo sulle pareti libere. Sono vera geometria, quindi escono in stampa; nell'anteprima le loro facce sono tinte come vetri. |
+| Tetti | Forma da `roof:shape`; altrimenti dalla foto aerea: dove si vedono tegole il tetto è a falde (circa 21 gradi, col colmo a metà dell'ala), altrove piano. Il colore è quello visto nella foto, portato al filamento più vicino. |
+| Facciate | Lisce, con un solco a ogni piano (predefinito: dal numero di piani o dall'altezza) oppure con finestre **inventate**. Nessuna mappa pubblica descrive finestre e balconi, quindi non vengono finti. |
 | Strade | Larghezza reale per classe o da `width`/`lanes`, con un minimo stampabile che si assottiglia alle scale ampie. Tracciati smussati, incroci raccordati, spartitraffico lasciati liberi tra le carreggiate. Sui pendii il terreno viene spianato sotto la strada, così la carreggiata non è inclinata di lato. Parcheggi compresi. |
 | Segnaletica | Da 1:3000 (`roadMarkings` in `detail.js`), per la guida a destra: mezzeria tratteggiata sui rettilinei e continua in curva sulle strade principali, corsie dove sono più di due, linee di margine da 1:2000, linea di arresto sulla strada che dà la precedenza, strisce pedonali parallele alla strada. Niente linee dentro gli incroci né a ridosso delle strisce. È un pezzo a filo della strada; con lo stesso colore della strada viene incisa. |
 | Marciapiedi e piazze | Marciapiedi ai lati delle strade urbane, aree pedonali, vialetti, moli, banchine. |
 | Binari | Tram e ferrovie. Da 1:3300 in su le due rotaie sono separate (lo scartamento viene allargato quanto serve) e poggiano sulla loro sede, che ha un colore suo. |
 | Verde | Prati e parchi in un colore, boschi in un altro. |
-| Alberi | Alberi mappati, filari, e boschi riempiti in modo irregolare. Da 1:5000 in su. |
+| Alberi e prati | Dalla foto aerea e dalla mappa. Il tronco è un pezzo a sé, bruno. |
 | Laghi, fiumi, mare | Laghi in piano alla quota bassa della sponda, oppure con un'onda leggera in stampa. Il terreno sotto l'acqua viene livellato, quindi pontili e moli restano bassi sull'acqua. Fontane con vasca e bordo. Fiumi incassati. Mare dalla linea di costa. |
-| Facciate | Da 1:2400: balconi, cornicione, marcapiano e portone. Sono verosimili, non rilevati. |
-| Arredo urbano | Da 1:2400 e per zone fino a 1,6 km: lampioni, paletti, semafori, cartelli, fermate e ingressi della metro con la scala che scende. Solo dove OpenStreetMap li riporta. |
-| Veicoli | Auto, autobus e tram **inventati**, su strade, parcheggi e binari veri. Da 1:2200 in su. |
-| Barche | **Inventate**: ormeggiate ai pontili e al largo. Da 1:10000 in su. Le posizioni reali (AIS) richiedono servizi a pagamento o con chiave. |
+| Arredo urbano | Da 1:1100 e per zone fino a 1,6 km: lampioni, paletti, semafori, cartelli, fermate e ingressi della metro con la scala che scende. Solo dove OpenStreetMap li riporta; spento all'inizio, perché un palo stampabile è più grosso di quello vero. |
+| Veicoli | Auto, autobus e tram **inventati**, su strade, parcheggi e binari veri. Da 1:2200 in su, spenti all'inizio. |
+| Barche | **Inventate**: ormeggiate ai pontili e al largo. Da 1:10000 in su, spente all'inizio. Le posizioni reali (AIS) richiedono servizi a pagamento o con chiave. |
 
 **Filamento o resina.** Con la stampante a filamento niente scende sotto il millimetro. Con la resina le misure minime si dimezzano (0,4 mm per le sagome, 0,2 mm per le linee) e ogni dettaglio compare a una scala due volte più piccola.
 
@@ -123,18 +124,19 @@ Sette scene, dalla città intera all'angolo di strada: ogni pezzo è un solido c
 
 - Altimetria a circa 30 m, con quote al metro: da vicino viene ammorbidita per non stampare terrazze, quindi muretti e scarpate veri non ci sono.
 - I colori dei muri sono quelli di OpenStreetMap dove ci sono (`building:colour`, `building:material`); altrove sono tinte verosimili, e vengono ricondotti ai filamenti scelti.
-- Le finestre seguono una griglia regolare: non sono quelle vere dell'edificio. Oltre 26.000 aperture il resto degli edifici resta senza.
+- La foto può essere di qualche anno fa e i tetti alti vi appaiono spostati: qualche edificio può prendere il colore sbagliato.
+- Con l'opzione «Finestre» le finestre seguono una griglia regolare: non sono quelle vere dell'edificio. Oltre 26.000 aperture il resto degli edifici resta senza.
 - Se i server della mappa non rispondono dopo tre tentativi il modello ha solo il terreno, con un avviso e un pulsante per riprovare.
 - I ponti seguono il terreno. Le gallerie sono escluse.
 - I fiumi seguono il terreno; la discesa continua verso valle non è imposta.
-- La mappa di base e i dati reali non si possono provare in automatico senza rete: i controlli girano sulla città inventata. Le zone reali vanno guardate a occhio.
+- I controlli automatici usano due scene: una geometrica costruita apposta (`test/scene.js`, solo per i test) e il centro di Helsinki da un estratto OpenStreetMap (`test/data`, ODbL), senza altimetria né foto aerea. Le altre zone vanno guardate a occhio.
 - Sui versanti molto ripidi con esagerazione alta gli edifici hanno muri a valle molto alti: è geometria corretta, ma conviene abbassare l'esagerazione.
 - Tracce GPX, curve di livello ed etichette non ci sono.
 
 ## Strumenti
 
 - `node tools/bake-hero.mjs` rifà il modello della pagina di presentazione.
-- `node tools/shots.mjs` rifà le immagini (serve `npm i puppeteer-core`, Chrome e un server locale su `PORT`).
+- `node tools/shots.mjs` rifà le immagini di Helsinki (serve `npm i puppeteer-core`, Chrome e un server locale su `PORT`).
 
 ## Librerie incluse
 

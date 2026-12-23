@@ -1,13 +1,13 @@
-// node tools/bake-hero.mjs — builds the model shown on the landing page from the demo town.
+// node tools/bake-hero.mjs — builds the model shown on the landing page from real map data (centre of Helsinki).
 import { writeFileSync } from 'node:fs';
 import Module from '../app/vendor/manifold/manifold.js';
 import { buildModel } from '../app/src/core/build.js';
-import { makeScene } from '../app/src/demo-scene.js';
+import { scene } from './place.mjs';
 
 const M = await Module();
 M.setup();
-const scene = makeScene({ sizeM: 360, center: [110, 30], n: 121 });
-const res = buildModel(M, { ...scene, params: { widthMm: 180, layers: { vehicles: { on: true } } } });
+const [lon, lat, size] = (process.argv[2] || '24.9445,60.1705,600').split(',').map(Number);
+const res = buildModel(M, { ...scene([lon, lat], size), params: { widthMm: 180 } });
 const chunks = [], parts = [];
 let offset = 0;
 const push = (arr) => {

@@ -4,6 +4,7 @@
 
 import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing } from './geo.js';
 import { parseOsm, stitch, buildingInfo, nearestColor, hash } from './osm.js';
+import { vegetation, roofLook } from './aerial.js';
 import { seaPolygons } from './coast.js';
 import { roadMarkings, windowBoxes, boxesSolid, hipRoof, streetFurniture, parkingBays, placeBoats, boatSolids } from './detail.js';
 
@@ -24,30 +25,31 @@ export const DEFAULTS = {
   roofShapes: true,      // pitched roofs where the map describes them
   guessRoofs: true,      // pitched roofs on small low houses when the map says nothing
   waves: false,          // lakes and sea printed with low waves instead of flat
-  windows: true,         // window openings in the walls, at close scales
+  facade: 'floors',      // 'plain', 'floors' (a fine groove at every storey) or 'windows' (invented openings)
+  photo: true,           // roofs, lawns and trees from the aerial photo, when one is given
   roofDetails: true,     // parapets and rooftop volumes on flat roofs, at close scales
   layers: {
-    terrain: { on: true, colors: ['#e0dccf'] },
-    urban: { on: true, colors: ['#cbbfb0'], raise: 0.2 },
-    green: { on: true, colors: ['#9dbf86', '#5f8f5a'], raise: 0.4 },
-    water: { on: true, colors: ['#6fa8c9'], raise: 0 },
-    rivers: { on: true, colors: ['#5b96bd'], raise: -0.4 },
-    sea: { on: true, colors: ['#4d86ad'], raise: 0 },
-    roads: { on: true, colors: ['#4a4c50'], raise: -0.2 },
-    paths: { on: true, colors: ['#b9b6ae'], raise: 0.1 },
-    markings: { on: true, colors: ['#f0efe9'] },
-    rails: { on: true, colors: ['#c5c8cc', '#8a7b68'] },
-    buildings: { on: true, colors: ['#e6d9b8', '#d9ab72', '#b9b6ae', '#d29a82', '#f0efe9'] },
-    roofs: { on: true, colors: ['#b5553a', '#8e9296', '#63676b'] },
-    trees: { on: true, colors: ['#4f7f4a'] },
-    vehicles: { on: true, colors: ['#f0efe9', '#c2272d', '#e5b83b'] },
-    furniture: { on: true, colors: ['#4a4c50', '#c2272d'] },
-    boats: { on: true, colors: ['#f0efe9', '#b5553a'] },
+    terrain: { on: true, colors: ['#ddd8cb'] },
+    urban: { on: true, colors: ['#cdc5b8'], raise: 0.2 },
+    green: { on: true, colors: ['#9ca685', '#788a67'], raise: 0.4 },
+    water: { on: true, colors: ['#86a5b3'], raise: 0 },
+    rivers: { on: true, colors: ['#7b9cac'], raise: -0.4 },
+    sea: { on: true, colors: ['#6f92a5'], raise: 0 },
+    roads: { on: true, colors: ['#83837f'], raise: -0.2 },
+    paths: { on: true, colors: ['#c9c4b9'], raise: 0.1 },
+    markings: { on: true, colors: ['#e9e6de'] },
+    rails: { on: true, colors: ['#a9abab', '#9b9184'] },
+    buildings: { on: true, colors: ['#e8e3d8', '#d9d1c2', '#cbc6bc'] },
+    roofs: { on: true, colors: ['#99614c', '#b5b3ac', '#dedbd3', '#77787a'] },
+    trees: { on: true, colors: ['#657a58', '#4e6446', '#6b5744'] },
+    vehicles: { on: false, colors: ['#e6e5e1', '#8d9093', '#45484c'] },
+    furniture: { on: false, colors: ['#5a5d60', '#9c4a3c'] },
+    boats: { on: false, colors: ['#ecebe6', '#a88d70'] },
   },
 };
 
 export const LAYER_ORDER = ['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture', 'boats'];
-export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 3, trees: 2, vehicles: 3, furniture: 2, boats: 2 };
+export const MAX_COLORS = { terrain: 4, urban: 1, green: 2, water: 1, rivers: 1, sea: 1, roads: 1, paths: 1, markings: 1, rails: 2, buildings: 6, roofs: 4, trees: 3, vehicles: 3, furniture: 2, boats: 2 };
 
 export const DETAIL_FACTORS = [0.5, 0.7, 1, 1.45, 2.1];
 /** How much finer than a 0.4 mm nozzle this printer draws (1 = 0.4 mm nozzle, 0.5 = resin or a 0.2 mm nozzle). */
@@ -70,7 +72,7 @@ export function detailFor(s, fine = 1, detail = 0) {
     roofDetails: z >= 0.3,  // parapets, rooftop volumes, chimneys
     windows: z >= 0.33,     // window openings
     facade: z >= 0.42,      // cornices, balconies, front doors
-    furniture: z >= 0.42,   // lamp posts, bollards, signs, traffic lights, underground entrances
+    furniture: s / fine >= 0.9,   // only where a pole can be close to its true size   // lamp posts, bollards, signs, traffic lights, underground entrances
     vehicles: z >= 0.45,
     boats: z >= 0.1,
     roofSteps: z >= 0.08,
@@ -256,6 +258,16 @@ export function buildModel(M, input, progress = () => {}) {
   const { nx, ny } = input.dem;
   const elev = Float32Array.from(input.dem.data);
   const feats = parseOsm(input.elements || [], toXY);
+  // the aerial photo: lawns and trees join what the map knows; roofs are looked up one by one below
+  const photo = P.photo && input.aerial && input.aerial.rgb ? input.aerial : null;
+  const toPx = photo ? (p) => [(p[0] + W / 2) / W * photo.nx, (p[1] + H / 2) / H * photo.ny] : null;
+  if (photo) {
+    const back = (p) => [p[0] / photo.nx * W - W / 2, p[1] / photo.ny * H - H / 2];
+    const seen = vegetation(photo, proj.widthM / photo.nx, Math.max(40, 3 * fine / (s * s)), Math.max(0.5, 0.12 / s));
+    if (seen.lawns.length) feats.green.push({ rings: seen.lawns.map((r) => r.map(back)), kind: 0, trees: false, id: 1, photo: true });
+    if (!lod.trees && seen.canopy.length) feats.green.push({ rings: seen.canopy.map((r) => r.map(back)), kind: 1, trees: false, id: 2, photo: true });
+    feats.seenTrees = seen.trees.map((t) => ({ p: back(t.p), r: t.r }));
+  }
   const hasCoast = feats.coast.length > 0;
   let eMin = Infinity, eMax = -Infinity;
   for (let i = 0; i < elev.length; i++) {
@@ -653,7 +665,7 @@ export function buildModel(M, input, progress = () => {}) {
   }
 
   // ---- buildings ---------------------------------------------------------------
-  const stats = { buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0 };
+  const stats = { buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0, looked: 0 };
   const glassIds = new Set();
   let proudAll = null;               // balconies and cornices: on a slope they can reach into a bank beside the wall
   let buildingsAll = null;
@@ -667,10 +679,11 @@ export function buildModel(M, input, progress = () => {}) {
     const many = buildings.length > 3000;
     const details = P.roofDetails && lod.roofDetails && roofsOn;
     const openings = L.buildings.colors.map(() => []);
+    const floorCuts = L.buildings.colors.map(() => []);
     const relief = L.buildings.colors.map(() => []);      // what stands proud of the walls: cornices, balconies
-    const facade = P.windows && lod.facade;
+    const grooves = P.facade === 'floors' && lod.roofDetails;
     let nOpen = 0;
-    const windowsOn = P.windows && lod.windows;
+    const windowsOn = P.facade === 'windows' && lod.windows;
     const minWin = resin ? 0.28 : 0.5 * Math.min(1, fine);
     for (const b of buildings) {
       const xs = b.xs;
@@ -680,7 +693,10 @@ export function buildModel(M, input, progress = () => {}) {
       let gMin = Infinity, gMax = -Infinity, gSum = 0;
       for (const p of ring) { const g = grid.at(p[0], p[1]); gSum += g; if (g < gMin) gMin = g; if (g > gMax) gMax = g; }
       const ground = gSum / ring.length;
-      const info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes, xs.area() / (s * s));
+      const areaHere = xs.area() / (s * s);
+      const look = photo ? roofLook(photo, ring, toPx, b.rings.slice(1)) : null;
+      if (look) stats.looked++;
+      const info = buildingInfo(b, P.levelHeightM, P.guessRoofs && P.roofShapes, areaHere, look);
       // On a slope a building must still stand clear of the ground on its uphill side.
       const top = Math.max(ground + info.h * hScale, gMax + 0.55 * info.h * hScale);
       if (top - ground < 0.3) continue;
@@ -695,9 +711,12 @@ export function buildModel(M, input, progress = () => {}) {
         const box = orientedBox(ring);
         if (box && box.b * 2 >= P.minFeatureMm) {
           const span = top - bottom;
-          let rh = info.roof != null ? info.roof * hScale : Math.min(3.6 * hScale, box.b * 0.6);
+          // half the width of the thickest wing: the ridge stands there, at the slope of a tiled roof (about 21 degrees)
+          let inr = box.b;
+          if (xs.area() / (4 * box.a * box.b) <= 0.85) { let lo = 0, hi = box.b; for (let q = 0; q < 9; q++) { const m = (lo + hi) / 2; if (xs.offset(-m, 'Miter', 2).isEmpty()) hi = m; else lo = m; } inr = hi; }
+          let rh = info.roof != null ? info.roof * hScale : Math.min(5 * hScale, inr * 0.39 * P.buildingScale);
           rh = Math.min(rh, span * (info.guessed ? 0.4 : 0.8));
-          if (rh >= 0.3) {
+          if (rh >= 0.2) {
             const simple = xs.area() / (4 * box.a * box.b) > 0.85;
             if (simple) {
               const shape = roofSolid(M, info.shape, box, top - rh, top, info.across);
@@ -707,19 +726,9 @@ export function buildModel(M, input, progress = () => {}) {
               }
             } else if (PITCHED.has(info.shape)) {
               // Any outline, courtyards included: the outline shrinks as it rises, with sloping faces between the levels.
-              const run = Math.max(rh / 0.62, box.b * 0.96);      // about 32 degrees, flatter on wide buildings so the ridge still forms
+              const run = inr;      // about 32 degrees, flatter on wide buildings so the ridge still forms
               const pieces = hipRoof(M, xs, top - rh, rh, run, many ? 3 : 5);
               if (pieces.length) { roofList.push(...pieces); wallTop = Math.fround(top - rh); shapedRoof = true; }
-            }
-            // a chimney, where one can be printed
-            if (shapedRoof && details && info.type !== 'church' && info.type !== 'chapel' && hash(b.id * 7 + 3) < 0.7) {
-              const cw = Math.max(0.7 * s, resin ? 0.4 : 0.8), c0 = centroid(ring);
-              const cx = c0[0] + box.u[0] * box.a * (hash(b.id * 3 + 1) - 0.5) * 0.9 + box.v[0] * box.b * 0.3;
-              const cy = c0[1] + box.u[1] * box.a * (hash(b.id * 3 + 1) - 0.5) * 0.9 + box.v[1] * box.b * 0.3;
-              if (inside(xs.offset(-cw, 'Miter'), [[cx, cy]])[0]) {
-                roofList.push(M.Manifold.cube([cw, cw, rh * 0.75 + Math.max(0.9 * hScale, 0.5)], true).rotate(0, 0, Math.atan2(box.u[1], box.u[0]) * 180 / Math.PI)
-                  .translate(cx, cy, top - rh * 0.625 + Math.max(0.9 * hScale, 0.5) / 2));
-              }
             }
           }
         }
@@ -733,7 +742,7 @@ export function buildModel(M, input, progress = () => {}) {
           wallList.push(prism(xs.subtract(deck), top - 0.6, top));
           wallTop = top - 0.6;
           const db = deck.bounds(), areaM2 = xs.area() / (s * s);
-          const want = areaM2 > 1500 ? 6 : areaM2 > 700 ? 4 : areaM2 > 300 ? 3 : areaM2 > 120 ? 2 : areaM2 > 60 ? 1 : 0;
+          const want = areaM2 > 250 && info.h >= 12 ? 1 : 0;        // the lift head every tall flat roof has; nothing else is made up
           if (want) {
             const cand = [];
             for (let k = 0; k < 22; k++) cand.push([db.min[0] + (0.15 + 0.7 * hash(b.id * 13 + k * 7)) * (db.max[0] - db.min[0]), db.min[1] + (0.15 + 0.7 * hash(b.id * 29 + k * 11)) * (db.max[1] - db.min[1])]);
@@ -760,25 +769,22 @@ export function buildModel(M, input, progress = () => {}) {
       }
       if (wallTop - bottom > 0.01) wallList.push(prism(xs, bottom, wallTop));
       // Windows: in rows by storey, counted from the ground on the uphill side, only where the wall is in the open.
-      // a cornice under the roof line: the edge every real building has
-      if (facade && !b.cut && top - bottom > 2.2 && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > 2.5) {
-        const out = Math.max(0.3 * s, 0.22 * fine), ch = Math.max(0.45 * hScale, 0.3 * fine);
-        const zc = shapedRoof ? wallTop : top - 0.6;
-        const band = xs.offset(out, 'Miter', 2).subtract(xs.offset(-0.05, 'Miter'));
-        relief[wallK].push(prism(band, zc - ch, zc));
-        // and a string course over the ground floor, on taller buildings
-        const z1f = gMax + 3.6 * hScale;
-        if (!(info.min > 0) && info.h >= 9 && z1f < zc - 3 * hScale && info.seed < 0.75) relief[wallK].push(prism(band, z1f - ch * 0.7, z1f));
+      // a fine groove at every storey: it gives a wall its scale without making anything up
+      if (grooves && info.h >= 5 && areaHere > 70 && !(info.min > 0) && info.type !== 'church' && info.type !== 'cathedral') {
+        const levels = Math.max(2, Math.round(parseFloat(b.tags['building:levels']) || info.h / 3.2)), z0 = Math.max(gMin, bottom), sh = (wallTop - ground) / levels;
+        const gh = Math.min(0.3 * fine, sh * 0.22), gd = 0.22 * fine;
+        if (sh >= 0.75 * fine && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > 2) {
+          const skin = xs.offset(0.05, 'Miter', 2).subtract(xs.offset(-gd, 'Miter', 2));
+          for (let k = 1; k < levels; k++) { const zf = ground + k * sh; if (zf > gMax + 0.4 && zf < wallTop - gh * 2) floorCuts[wallK].push(prism(skin, zf - gh / 2, zf + gh / 2)); }
+        }
       }
-      if (windowsOn && nOpen < 26000) {
+      if (windowsOn && nOpen < 26000 && areaHere > 70) {
         const z0 = info.min > 0 ? bottom : Math.max(gMax, bottom) + 0.05, z1 = wallTop - (shapedRoof ? 0.05 : 0.1);
         const ww = Math.max(1.15 * s, minWin), wd = Math.max(resin ? 0.16 : 0.26, Math.min(0.5, 0.3 * s));
         if (z1 - z0 >= minWin * 2 && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > wd * 5) {
           const made = windowBoxes(xs.toPolygons(), z0, z1, {
             storey: 3.1 * hScale, width: ww, height: Math.max(1.6 * hScale, minWin * 1.15), depth: wd,
-            pitch: Math.max((2.5 + 0.9 * info.seed) * s, ww * 2.1), margin: Math.max(0.9 * s, wd * 2.2, 0.35),
-            balconies: facade && info.seed > 0.4 && !GREY.has(info.type) ? { phase: info.seed > 0.7 ? 0 : 1, out: Math.max(1.0 * s, 0.45 * fine), rail: Math.max(1.0 * hScale, 0.4 * fine) } : null,
-            door: facade,
+            pitch: Math.max((3.6 + 0.8 * info.seed) * s, ww * 2.4), margin: Math.max(0.9 * s, wd * 2.2, 0.35),
           }, (pts) => { const free = inside(bXS, pts), within = inside(inner, pts); return pts.map((_, k) => !free[k] && within[k]); });
           for (const w of made.cut) openings[wallK].push(w);
           if (made.add.length) relief[wallK].push(boxesSolid(M, made.add));
@@ -817,7 +823,8 @@ export function buildModel(M, input, progress = () => {}) {
       // the ground is cut by the plain walls: the window openings are no business of the terrain
       const plain = m;
       const cutter = key.startsWith('buildings#') ? cutters[Number(key.split('#')[1])] : null;
-      solids[key] = cutter ? plain.subtract(cutter) : plain;
+      const lines = key.startsWith('buildings#') ? floorCuts[Number(key.split('#')[1])] : [];
+      solids[key] = cutter ? plain.subtract(cutter) : lines.length ? bake(plain.subtract(M.Manifold.union(lines))) : plain;
       buildingsAll = buildingsAll ? bake(buildingsAll.add(plain)) : plain;
     }
     if (buildingsAll) {
@@ -858,27 +865,36 @@ export function buildModel(M, input, progress = () => {}) {
         cand.forEach((c, i) => { if (ok[i]) pts.push(c); });
       }
     }
+    // where the photo shows trees, they stand there; mapped ones next to them are the same trees
+    if (feats.seenTrees && feats.seenTrees.length) {
+      const cell = 5 * s, grid2 = new Set(), k2 = (p, a, b) => (Math.floor(p[0] / cell) + a) + ':' + (Math.floor(p[1] / cell) + b);
+      for (let i = pts.length - 1; i >= 0; i--) if (pts[i].wood) pts.splice(i, 1);
+      for (const t of pts) for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) grid2.add(k2(t.p, a, b));
+      feats.seenTrees.forEach((t, i) => { if (!grid2.has(k2(t.p, 0, 0))) pts.push({ p: t.p, seed: hash(i * 17 + 3), size: t.r }); });
+    }
     const free = blocked ? inside(blocked, pts.map((t) => t.p)) : pts.map(() => false);
     const inFrame = inside(inner, pts.map((t) => t.p));
     let keep = pts.filter((t, i) => !free[i] && inFrame[i]);
-    if (keep.length > 5000) keep = keep.sort((a, b) => a.seed - b.seed).slice(0, 5000);
+    if (keep.length > 3000) keep = keep.sort((a, b) => hash(a.seed * 9973) - hash(b.seed * 9973)).slice(0, 3000);
     const groups = L.trees.colors.map(() => []);
-    const ball = M.Manifold.sphere(1, 8), cone = M.Manifold.cylinder(1, 1, 0.08, 8);
-    // close up a tree is a trunk and an uneven crown of three masses, in three variants
-    const crown = M.Manifold.sphere(1, 12);
-    const lobed = lod.facade && keep.length < 1200 ? [[0.42, 0.1, 1.5, -0.35, 0.3, 1.25], [0.3, -0.35, 1.45, -0.4, 0, 1.6], [0.1, 0.45, 1.3, -0.2, -0.4, 1.55]].map((q) => bake(
-      crown.scale([0.78, 0.78, 0.82]).translate(0, 0, 1.15).add(crown.scale(0.58).translate(q[0], q[1], q[2])).add(crown.scale(0.55).translate(q[3], q[4], q[5]))
-        .add(M.Manifold.cylinder(1, 0.3, 0.24, 8).translate(0, 0, -0.3)))) : null;
+    const close = s / fine >= 0.35, segs = keep.length > 1500 ? 8 : keep.length > 350 ? 16 : 28;
+    // crowns: broad, a little uneven, never the same way twice; a trunk only where it can be seen and printed
+    const crowns = [1, 2, 3, 4].map((q) => bake(M.Manifold.sphere(1, segs).warp((v) => {
+      const n = 1 + 0.10 * Math.sin(v[0] * 3.1 + q * 1.7) * Math.cos(v[1] * 2.7 - q) + 0.07 * Math.sin(v[2] * 4.3 + v[0] * 2 + q * 2.3) + 0.05 * Math.sin(v[1] * 6.1 + v[2] * 3 + q);
+      v[0] *= n; v[1] *= n; v[2] *= n * (v[2] < 0 ? 0.62 : 0.86);
+    })));
+    const cone = M.Manifold.cylinder(1, 1, 0.06, segs), trunk = M.Manifold.cylinder(1, 1, 0.8, 8);
+    const woodK = L.trees.colors.length > 2 && close ? 2 : -1;
     for (const t of keep) {
-      const r = Math.max((2.3 + 1.9 * t.seed) * s, 0.55);
-      const g = grid.at(t.p[0], t.p[1]);
-      const k = L.trees.colors.length > 1 && (t.conifer || t.wood) ? 1 : 0;
-      groups[k].push(t.conifer
-        ? cone.scale([r * 0.8, r * 0.8, r * 3]).translate(t.p[0], t.p[1], g - 0.3)
-        : lobed ? lobed[Math.floor(t.seed * 97) % 3].scale([r, r, r]).rotate(0, 0, t.seed * 360).translate(t.p[0], t.p[1], g)
-          : ball.scale([r, r, r * 1.15]).translate(t.p[0], t.p[1], g + r * 0.72));
+      const r = Math.max((t.size || 2.3 + 1.9 * t.seed) * s, 0.55 * fine), g = grid.at(t.p[0], t.p[1]);
+      const k = L.trees.colors.length > 1 && (t.conifer || t.wood || t.seed > 0.72) ? 1 : 0;
+      const lift = close ? r * 0.55 : 0, zc = g + lift + r * 0.45;
+      if (close) groups[woodK < 0 ? k : woodK].push(trunk.scale([Math.max(0.17 * r, 0.4 * fine), Math.max(0.17 * r, 0.4 * fine), lift + r * 0.3 + 0.4]).translate(t.p[0], t.p[1], g - 0.4));
+      groups[k].push(t.conifer ? cone.scale([r * 0.75, r * 0.75, r * 2.6]).translate(t.p[0], t.p[1], g + lift - 0.3)
+        : crowns[Math.floor(t.seed * 997) % 4].scale([r, r, r]).rotate(0, 0, t.seed * 360).translate(t.p[0], t.p[1], zc));
     }
     const mask = prism(inner, 0, zSky);
+    stats.trees = keep.length;
     groups.forEach((list, k) => {
       if (!list.length) return;
       let m = M.Manifold.union(list).intersect(mask);
@@ -888,7 +904,6 @@ export function buildModel(M, input, progress = () => {}) {
       if (m.isEmpty()) return;
       solids['trees#' + k] = m;
       props = props ? bake(props.add(m)) : m;
-      stats.trees += list.length;
     });
   }
 
@@ -896,14 +911,16 @@ export function buildModel(M, input, progress = () => {}) {
     const railsForTrams = rails;
     progress('vehicles');
     const vs = s * 1.1;                              // a touch larger than life, to survive the nozzle
-    const car = M.Manifold.cube([4.3, 1.8, 0.9], true).translate(0, 0, 0.45)
-      .add(M.Manifold.hull([[-1.5, -0.8, 0.9], [1.1, -0.8, 0.9], [1.1, 0.8, 0.9], [-1.5, 0.8, 0.9],
-        [-1.1, -0.72, 1.5], [0.5, -0.72, 1.5], [0.5, 0.72, 1.5], [-1.1, 0.72, 1.5]]));
+    // a car in profile: bonnet, raked screens, tail; the sides lean in above the waist
+    const slab = (pts, w0, w1, z0, z1) => M.Manifold.hull(pts.flatMap(([x, z]) => { const w = w0 + (w1 - w0) * (z - z0) / (z1 - z0); return [[x, -w, z], [x, w, z]]; }));
+    const car = slab([[-2.1, 0.25], [2.1, 0.25], [2.2, 0.5], [2.05, 0.72], [0.9, 0.86], [-1.9, 0.92], [-2.2, 0.6]], 0.86, 0.9, 0.25, 0.92)
+      .add(slab([[-1.75, 0.85], [0.95, 0.85], [0.2, 1.42], [-1.15, 1.45]], 0.86, 0.64, 0.85, 1.45))
+      .add(M.Manifold.cube([3.6, 1.6, 0.4], true).translate(0, 0, 0.12));
     const tram = M.Manifold.hull([[-13, -1.2, 0], [13, -1.2, 0], [13, 1.2, 0], [-13, 1.2, 0],
       [-12.4, -1.2, 3.2], [12.4, -1.2, 3.2], [12.4, 1.2, 3.2], [-12.4, 1.2, 3.2]]);
     const bus = M.Manifold.hull([[-6, -1.25, 0], [6, -1.25, 0], [6, 1.25, 0], [-6, 1.25, 0], [-5.9, -1.2, 3], [5.8, -1.2, 3], [5.8, 1.2, 3], [-5.9, 1.2, 3]])
       .add(M.Manifold.cube([3, 1.5, 0.5], true).translate(-2, 0, 3.1));
-    const CAR_COLORS = ['#f0efe9', '#f0efe9', '#f0efe9', '#f0efe9', '#d9d9d6', '#c2272d', '#c2272d', '#e5b83b'];
+    const CAR_COLORS = ['#e6e5e1', '#e6e5e1', '#8d9093', '#8d9093', '#45484c', '#45484c'];
     const spots = [];
     // nodes shared by several ways are junctions: nobody parks there
     const nodeUse = new Map();
@@ -979,12 +996,25 @@ export function buildModel(M, input, progress = () => {}) {
     const big = keep.filter((v) => v.kind !== 'car');
     keep = keep.filter((v) => (v.kind === 'car' ? big.every((q) => Math.hypot(q.p[0] - v.p[0], q.p[1] - v.p[1]) > (q.kind === 'tram' ? 16 : 9.5) * s)
       : v.kind === 'tram' || big.every((q) => q === v || (q.kind === 'bus' && q.h >= v.h) || Math.hypot(q.p[0] - v.p[0], q.p[1] - v.p[1]) > 20 * s)));
+    // no two vehicles touch: each one is kept only if its rectangle is clear of those already placed
+    const dims = { car: [2.5, 1.15], bus: [6.6, 1.6], tram: [13.8, 1.6] }, room = new Map(), cell = 16 * s, placed = [];
+    const corners = (v) => { const [a, b] = dims[v.kind], c = Math.cos(v.ang), n = Math.sin(v.ang); return [[a, b], [a, -b], [-a, -b], [-a, b]].map(([x, y]) => [v.p[0] + (c * x - n * y) * vs, v.p[1] + (n * x + c * y) * vs]); };
+    const apart = (A, B) => [A, B].some((Q) => [0, 1].some((i) => { const d = [Q[i + 1][0] - Q[i][0], Q[i + 1][1] - Q[i][1]], pr = (R) => R.map((p) => p[0] * d[0] + p[1] * d[1]), a = pr(A), b = pr(B); return Math.max(...a) < Math.min(...b) || Math.max(...b) < Math.min(...a); }));
+    const order = { tram: 0, bus: 1, car: 2 };
+    for (const v of keep.slice().sort((a, b) => order[a.kind] - order[b.kind])) {
+      const q = corners(v), cx = Math.floor(v.p[0] / cell), cy = Math.floor(v.p[1] / cell);
+      let ok = true;
+      for (let a = -1; a <= 1 && ok; a++) for (let b = -1; b <= 1 && ok; b++) for (const o of room.get((cx + a) + ':' + (cy + b)) || []) if (!apart(q, o)) { ok = false; break; }
+      if (!ok) continue;
+      const k = cx + ':' + cy; if (!room.has(k)) room.set(k, []); room.get(k).push(q); placed.push(v);
+    }
+    keep = placed;
     if (keep.length > 1500) keep = keep.sort((a, b) => a.h - b.h).slice(0, 1500);
     const groups = L.vehicles.colors.map(() => []);
     for (const v of keep) {
       const g = grid.at(v.p[0], v.p[1]) + L.roads.raise - 0.15;
       const body = (v.kind === 'tram' ? tram : v.kind === 'bus' ? bus : car).scale(vs).rotate(0, 0, v.ang * 180 / Math.PI).translate(v.p[0], v.p[1], g);
-      const ideal = v.kind === 'tram' ? '#e5b83b' : v.kind === 'bus' ? '#c2272d' : CAR_COLORS[Math.floor(v.h * 9973) % CAR_COLORS.length];
+      const ideal = v.kind === 'tram' ? '#e6e5e1' : v.kind === 'bus' ? '#8d9093' : CAR_COLORS[Math.floor(v.h * 9973) % CAR_COLORS.length];
       groups[pick('vehicles', ideal)].push(body);
     }
     let all = null;

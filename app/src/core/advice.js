@@ -24,7 +24,7 @@ export function printAdvice(c) {
       out.push({ level: small > c.info.buildings * 0.15 ? 'warn' : 'tip', key: fix ? 'smallNozzle' : 'small', vars: { n: small }, fix });
     }
     const lod = detailFor(s, fine, c.detail);
-    if (!resin && c.nozzle >= 0.4 && (lod.markings || lod.furniture)) out.push({ level: 'tip', key: 'thinLines', vars: { mm: (0.42 * fine).toFixed(2) }, fix: { nozzle: 0.2 } });
+    if (!resin && c.nozzle >= 0.4 && lod.markings) out.push({ level: 'tip', key: 'thinLines', vars: { mm: (0.42 * fine).toFixed(2) }, fix: { nozzle: 0.2 } });
     if (!resin && c.detail > 0 && s / fine < 0.33) out.push({ level: 'warn', key: 'forced', vars: {}, fix: { detail: 0 } });
     if (lod.furniture && c.info && c.info.furniture) out.push({ level: 'tip', key: 'fragile', vars: { mm: Math.max(0.25 * s, 0.8 * fine).toFixed(1) } });
   }

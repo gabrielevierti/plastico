@@ -4,7 +4,7 @@ import { DEFAULTS, LAYER_ORDER, MAX_COLORS, detailFor, fineness, DETAIL_FACTORS 
 import { BEDS, printAdvice } from './core/advice.js';
 import { loadOsm, saveOsm, forgetOsm, padded } from './store.js';
 import { write3mf, writeStlZip, filamentPlan, PRINTERS } from './core/export.js';
-import { fetchOsm, fetchDem, searchPlace, tierFor, LIMITS } from './data.js';
+import { fetchOsm, fetchDem, fetchAerial, searchPlace, tierFor, LIMITS } from './data.js';
 import { outlineFromFile, simplifyRing, simplifyPath } from './stencil.js';
 import { Preview } from './preview.js';
 
@@ -12,7 +12,6 @@ const $ = (id) => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 const svgEl = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(attrs)) e.setAttribute(k, attrs[k]); return e; };
 const QUERY = new URLSearchParams(location.search);
-const DEMO = QUERY.has('demo');
 const BED = 256;
 const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'furniture', 'vehicles', 'boats'];
 const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'markings', 'furniture', 'boats']);
@@ -24,16 +23,16 @@ const SPARE = {
   green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'], rails: ['#8a7b68'],
 };
 // Ready-made palettes sized for the filaments you actually have.
-const GROUND = '#e0dccf', DARK = '#4a4c50', BLUE = '#5b96bd', LEAF = '#8fb37c', WHITE = '#f0efe9', SAND = '#e6d9b8', MONO = '#e9e5dc';
+const GROUND = '#ddd8cb', DARK = '#6f7070', BLUE = '#7b9cac', LEAF = '#83966f', WHITE = '#ece9e1', SAND = '#dfd8ca', CLAY = '#99614c', MONO = '#e6e2d9';
 const RAISE = Object.fromEntries(Object.entries(DEFAULTS.layers).filter(([, L]) => L.raise !== undefined).map(([id, L]) => [id, L.raise]));
 // with one colour, height is the only thing that tells the layers apart
 const RAISE_MONO = { ...RAISE, urban: 0.4, green: 0.6, rivers: -0.7, roads: -0.4, paths: 0.2 };
 const PRESETS = {
   one: () => Object.fromEntries(LAYER_ORDER.map((id) => [id, [MONO]])),
-  four: (wet) => ({ terrain: [GROUND], urban: [WHITE], paths: [GROUND], roads: [DARK], markings: [WHITE], rails: [WHITE], buildings: [WHITE], roofs: [WHITE],
-    green: [wet ? GROUND : LEAF], trees: [wet ? GROUND : LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [WHITE], furniture: [DARK], boats: [WHITE] }),
-  eight: () => ({ terrain: [GROUND], urban: [SAND], paths: ['#bdb9ae'], roads: [DARK], markings: [SAND], rails: ['#bdb9ae'], buildings: [SAND], roofs: ['#b5553a'],
-    green: ['#9dbf86', '#5f8f5a'], trees: ['#5f8f5a'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: ['#b5553a', SAND], furniture: [DARK], boats: [SAND, '#b5553a'] }),
+  four: (wet) => ({ terrain: [GROUND], urban: [WHITE], paths: [GROUND], roads: [GROUND], markings: [WHITE], rails: [WHITE], buildings: [WHITE], roofs: [CLAY, WHITE],
+    green: [LEAF], trees: [LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [WHITE], furniture: [DARK], boats: [WHITE] }),
+  eight: () => ({ terrain: [GROUND], urban: [SAND], paths: ['#b5b3ac'], roads: [DARK], markings: [SAND], rails: ['#b5b3ac'], buildings: [SAND], roofs: [CLAY, '#b5b3ac'],
+    green: ['#9ca685'], trees: ['#5f7752'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [SAND, DARK], furniture: [DARK], boats: [SAND, CLAY] }),
   full: () => Object.fromEntries(Object.entries(DEFAULTS.layers).map(([id, L]) => [id, L.colors.slice()])),
 };
 function applyPreset(name) {
@@ -42,7 +41,7 @@ function applyPreset(name) {
   state.mono = name === 'one';
   for (const [id, colors] of Object.entries(set)) {
     const L = state.params.layers[id];
-    if (colors) { L.colors = colors.slice(); L.on = true; } else L.on = false;
+    if (colors) { L.colors = colors.slice(); if (id !== 'vehicles' && id !== 'boats') L.on = true; } else L.on = false;
     if (L.raise !== undefined) L.raise = (state.mono ? RAISE_MONO : RAISE)[id];
   }
   state.preset = name; state.presetWet = wet;
@@ -66,7 +65,6 @@ const state = {
   model: null, modelKey: '', stale: true, busy: false, queued: false, failed: false, noOsm: false, progress: 0,
   scene: { az: 285, el: 38, shadows: true, textures: true },
   preset: 'full', mono: false,
-  demoScene: null,
 };
 const cache = { osm: new Map(), dem: new Map() };
 let map = null, preview = null, timer = 0;
@@ -119,19 +117,6 @@ function renderNav() {
 // ---- step 1: the map and the frame ------------------------------------------
 const STYLE = 'https://tiles.openfreemap.org/styles/bright', STYLE_FALLBACK = 'https://tiles.openfreemap.org/styles/liberty';
 async function initMap() {
-  if (DEMO) {
-    const { makeScene } = await import('./demo-scene.js');
-    const size = Number(QUERY.get('size')) || 1500;
-    const center = (QUERY.get('center') || '0,40').split(',').map(Number);
-    const k = Number(QUERY.get('k')) || 1;
-    state.demoScene = makeScene({ sizeM: size, center, k, tilt: Number(QUERY.get('tilt')) || 0, n: size < 600 ? 121 : k > 1 ? 241 : 161 });
-    if (QUERY.get('z')) $('zExag').value = QUERY.get('z');
-    state.bbox = state.demoScene.bbox;
-    $('map').append(el('p', { className: 'empty', textContent: t('demo') }));
-    $('frame').style.display = 'none'; $('frameLabel').hidden = true;
-    updateArea();
-    return;
-  }
   try {
     const maplibregl = await import('../vendor/maplibre/maplibre-gl.mjs');
     const blank = QUERY.get('map') === 'blank';
@@ -177,14 +162,14 @@ const path = (pts, close) => (pts.length ? 'M' + pts.map((p) => p[0].toFixed(1) 
 
 function layoutFrame() {
   const wrap = $('mapWrap');
-  if (wrap.hidden || DEMO) return;
+  if (wrap.hidden) return;
   $('frame').setAttribute('viewBox', `0 0 ${wrap.clientWidth} ${wrap.clientHeight}`);
   renderFrame(); readFrame();
 }
 
 /** Draws the outline, the dimmed surroundings and, for a drawn shape, its points. */
 function renderFrame() {
-  if (DEMO || !map || $('mapWrap').hidden) return;
+  if (!map || $('mapWrap').hidden) return;
   const wrap = $('mapWrap'), W = wrap.clientWidth, H = wrap.clientHeight;
   const drawing = state.shapeKind === 'draw';
   const pts = drawing ? state.draw.map(toScreen) : screenShape() || [];
@@ -356,7 +341,7 @@ function renderDrawTools() {
   $('drawUndo').disabled = !state.draw.length;
   $('drawReset').disabled = !state.draw.length;
   const hint = $('mapHint');
-  hint.hidden = state.shapeKind !== 'draw' || DEMO;
+  hint.hidden = state.shapeKind !== 'draw';
   hint.textContent = t('hint_' + mode);
 }
 /** Turns the current template into a drawn shape, so its points can be moved. */
@@ -381,12 +366,12 @@ function initStencil() {
     state.stencil = { ring: res.ring, name: file.name };
     $('stencilFile').value = '';
     renderStencil();
-    if (DEMO) demoShape(); else { renderFrame(); readFrame(); }
+    renderFrame(); readFrame();
   });
 }
 function renderStencil() {
   const thumb = $('stencilThumb'), msg = $('stencilMsg');
-  $('toPoints').hidden = DEMO || state.shapeKind === 'draw' || (state.shapeKind === 'stencil' && !state.stencil);
+  $('toPoints').hidden = state.shapeKind === 'draw' || (state.shapeKind === 'stencil' && !state.stencil);
   thumb.toggleAttribute('hidden', !state.stencil);
   if (state.stencil) {
     thumb.firstElementChild.setAttribute('d', 'M' + state.stencil.ring.map((p) => p[0].toFixed(3) + ' ' + p[1].toFixed(3)).join('L') + 'Z');
@@ -401,16 +386,7 @@ function setShape(kind) {
   $('drawTools').hidden = kind !== 'draw';
   $('stencilTools').hidden = kind !== 'stencil';
   renderDrawTools(); renderStencil(); syncDrawMode();
-  if (DEMO) { if (state.demoScene) demoShape(); } else layoutFrame();
-}
-function demoShape() {
-  const b = state.demoScene.bbox, cx = (b.w + b.e) / 2, cy = (b.s + b.n) / 2, rx = (b.e - b.w) / 2, ry = (b.n - b.s) / 2;
-  if (state.shapeKind === 'stencil') state.shape = state.stencil ? state.stencil.ring.map((p) => [cx + p[0] * 2 * rx, cy - p[1] * 2 * ry]) : null;
-  else {
-    const n = state.shapeKind === 'hex' ? 6 : state.shapeKind === 'circle' ? 72 : 0;
-    state.shape = n ? Array.from({ length: n }, (_, k) => [cx + Math.cos(k / n * 2 * Math.PI) * rx, cy + Math.sin(k / n * 2 * Math.PI) * ry]) : null;
-  }
-  markStale();
+  layoutFrame();
 }
 
 function updateArea(quiet) {
@@ -510,7 +486,7 @@ function updateSize() {
   $('nozzleField').hidden = state.params.printer !== 'fdm';
   const D = state.params.detail;
   $('detailOut').textContent = t('detail_' + (D < 0 ? 'm' + -D : D));
-  const lodD = lodNow(), seen = state.tier === 'city' ? ['kerbs', 'trees', 'roofDetails', 'markings', 'windows', 'facade', 'furniture', 'vehicles'].filter((k) => lodD[k]) : [];
+  const lodD = lodNow(), seen = state.tier === 'city' ? ['kerbs', 'trees', 'roofDetails', 'markings', 'furniture', 'vehicles'].filter((k) => lodD[k] && (state.params.layers[{ kerbs: 'paths', roofDetails: 'roofs' }[k] || k] || { on: true }).on) : [];
   $('detailNote').textContent = seen.length ? t('detailOn', { list: seen.map((k) => t('lod_' + k)).join(', ') }) : t('detailNone');
   for (const b of document.querySelectorAll('#waterTop button')) b.setAttribute('aria-pressed', String((b.dataset.water === 'waves') === state.params.waves));
   renderAdvice();
@@ -521,9 +497,10 @@ function updateSize() {
   $('bScaleOut').textContent = '× ' + Number($('bScale').value).toFixed(1);
   $('guessRoofs').disabled = !$('roofShapes').checked;
   for (const b of document.querySelectorAll('#printerKind button')) b.setAttribute('aria-pressed', String(b.dataset.kind === state.params.printer));
-  const winLod = lodNow().windows || state.tier !== 'city';
-  $('windowsNote').hidden = winLod || !$('windows').checked;
-  if (!winLod) $('windowsNote').textContent = t('fromScale', { n: fromScaleOf(0.33), now: Math.round(1000 / mmPerM()).toLocaleString(getLang()) });
+  for (const b of document.querySelectorAll('#facade button')) b.setAttribute('aria-pressed', String(b.dataset.facade === state.params.facade));
+  const low = state.tier === 'city' && (state.params.facade === 'windows' ? !lodD.windows : state.params.facade === 'floors' && !lodD.roofDetails);
+  $('facadeNote').textContent = t('facN_' + state.params.facade) + (low ? ' ' + t('fromScale', { n: fromScaleOf(state.params.facade === 'windows' ? 0.33 : 0.3), now: Math.round(1000 / mmPerM()).toLocaleString(getLang()) }) : '');
+  $('photoNote').textContent = t($('photo').checked ? 'photoNote' : 'photoOff');
   if (g) {
     const depth = w * g.heightM / g.widthM, scale = Math.round(g.widthM * 1000 / w);
     $('depthOut').textContent = depth.toFixed(0) + ' mm';
@@ -538,11 +515,12 @@ function initSize() {
     b.addEventListener('click', () => { state.params.printer = b.dataset.kind; updateSize(); renderLayers(); markStale(); });
   }
   $('nozzle').addEventListener('change', () => { state.params.nozzle = Number($('nozzle').value); updateSize(); renderLayers(); markStale(); });
+  for (const b of document.querySelectorAll('#facade button')) b.addEventListener('click', () => { state.params.facade = b.dataset.facade; updateSize(); markStale(); });
   $('bed').addEventListener('change', renderAdvice);
   $('detail').addEventListener('input', () => { state.params.detail = Number($('detail').value); updateSize(); renderLayers(); markStale(); });
   for (const b of document.querySelectorAll('#waterTop button')) b.addEventListener('click', () => { state.params.waves = b.dataset.water === 'waves'; updateSize(); markStale(); });
   $('refreshOsm').addEventListener('click', () => { if (state.bbox) forgetOsm(state.bbox); cache.osm.clear(); generate(); });
-  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs', 'roofDetails', 'windows']) {
+  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs', 'roofDetails', 'photo']) {
     $(id).addEventListener('input', () => { updateSize(); renderLayers(); markStale(); });
   }
 }
@@ -555,7 +533,7 @@ function collectParams() {
   p.roofShapes = $('roofShapes').checked;
   p.guessRoofs = $('guessRoofs').checked;
   p.roofDetails = $('roofDetails').checked;
-  p.windows = $('windows').checked;
+  p.photo = $('photo').checked;
   if (state.tier !== 'city') for (const id of CITY_ONLY) p.layers[id].on = false;
   return p;
 }
@@ -780,12 +758,8 @@ async function generate() {
     const geo = makeProjection(bbox), tier = state.tier;
     const params = collectParams();
     const boxKey = [bbox.w, bbox.s, bbox.e, bbox.n].map((v) => v.toFixed(6)).join(',');
-    let dem, osmText = null, elements = null;
-    if (state.demoScene) {
-      dem = state.demoScene.dem; elements = state.demoScene.elements;
-      if (QUERY.get('slow')) await new Promise((r) => setTimeout(r, Number(QUERY.get('slow'))));
-      if (QUERY.has('noosm')) { elements = []; warnings.push('noOsm'); }
-    } else {
+    let dem, aerial = null, osmText = null, elements = null;
+    {
       const wantOsm = LAYER_ORDER.some((id) => id !== 'terrain' && params.layers[id].on);
       const osmJob = (async () => {
         if (!wantOsm) return null;
@@ -824,10 +798,17 @@ async function generate() {
           return d;
         } catch (err) { line.fail(err.message); throw err; }
       })();
-      [osmText, dem] = await Promise.all([osmJob, demJob]);
+      const photoJob = (async () => {
+        if (!params.photo || tier !== 'city') return null;
+        const line = logLine(t('p_photo'));
+        if (cache.photo && cache.photo.key === boxKey) { line.done(t('cached')); return cache.photo.data; }
+        try { const data = await fetchAerial(bbox, geo.widthM, geo.heightM, (a, b) => line.set(t('p_tiles', { a, b }))); cache.photo = { key: boxKey, data }; line.done(); return data; }
+        catch (err) { line.fail(err.message); warnings.push('noPhoto'); return null; }
+      })();
+      [osmText, dem, aerial] = await Promise.all([osmJob, demJob, photoJob]);
     }
     setProgress('net');
-    const result = await runWorker({ bbox, shape, dem: { nx: dem.nx, ny: dem.ny, data: dem.data }, osmText, elements, params });
+    const result = await runWorker({ bbox, shape, dem: { nx: dem.nx, ny: dem.ny, data: dem.data }, aerial, osmText, elements, params });
     warnings.push(...result.warnings);
     const sameArea = !!state.model && state.modelKey === key;
     state.model = { layers: result.layers, info: result.info };
@@ -919,7 +900,7 @@ function initExport() {
         if (fmt === 'stl') save(writeStlZip(state.model.layers), name + '-stl.zip', 'application/zip');
         else {
           const { bytes } = write3mf(state.model.layers, {
-            title: name, credits: 'Map data © OpenStreetMap contributors (ODbL). Elevation: Mapzen/Tilezen terrain tiles.',
+            title: name, credits: 'Map data © OpenStreetMap contributors (ODbL). Elevation: Mapzen/Tilezen terrain tiles. Roofs and greenery traced from Esri World Imagery.',
             description: `Plastico, 1:${Math.round(i.scale)}, ${i.widthMm.toFixed(0)} x ${i.heightMm.toFixed(0)} mm`,
           }, { flavor: fmt, filamentColors: $('withColors').checked, printer: $('printer').value });
           save(bytes, name + '.3mf', 'model/3mf');
@@ -950,6 +931,7 @@ function init() {
   if (QUERY.has('vehicles')) state.params.layers.vehicles.on = true;
   if (QUERY.get('printer') === 'resin') state.params.printer = 'resin';
   if (QUERY.get('detail')) { state.params.detail = Math.max(-2, Math.min(2, Number(QUERY.get('detail')))); $('detail').value = state.params.detail; }
+  if (QUERY.get('facade')) state.params.facade = QUERY.get('facade');
   if (QUERY.has('waves')) state.params.waves = true;
   for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
   initArea(); initSize(); initLight(); initExport(); initLang();
@@ -957,7 +939,6 @@ function init() {
   if (QUERY.get('preset')) applyPreset(QUERY.get('preset'));
   goto(1);
   initMap().then(() => {
-    if (DEMO && QUERY.get('shape')) setShape(QUERY.get('shape'));
     if (QUERY.get('step')) goto(Number(QUERY.get('step')));
   });
 }

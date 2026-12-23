@@ -1,8 +1,8 @@
 // An invented seaside town, described the way OpenStreetMap would describe it.
-// It feeds the tests, the offline demo (?demo) and the model on the landing page,
+// It feeds the automatic tests only: the app and the landing page never use it,
 // so everything can be tried without any network.
 
-import { hash } from './core/osm.js';
+import { hash } from '../app/src/core/osm.js';
 
 /**
  * @param sizeM side of the square window, in metres
@@ -234,5 +234,31 @@ export function makeScene({ sizeM = 1500, center = [0, 40], n = 161, k = 1, tilt
   // trees along the avenue
   for (const off of [-9, 9]) way([[-600, YS[AV] + off], [600, YS[AV] + off]], { natural: 'tree_row' });
 
-  return { bbox, dem: { nx: n, ny: n, data }, elements };
+  return { bbox, dem: { nx: n, ny: n, data }, elements, aerial: k === 1 ? paintAerial(bbox, sizeM, elements) : null };
+}
+
+/** An invented aerial photo of the invented town: gardens with trees in the blocks, tiled and flat roofs. */
+function paintAerial(bbox, sizeM, elements) {
+  const nx = Math.min(1200, Math.max(200, Math.round(sizeM / 0.8))), ny = nx, rgb = new Uint8Array(nx * ny * 3), m = nx / sizeM;
+  const h = (a, b) => Math.abs(Math.sin(a * 127.1 + b * 311.7) * 43758.5453) % 1;
+  const px = (p) => [(p.lon - bbox.w) / (bbox.e - bbox.w) * nx, (p.lat - bbox.s) / (bbox.n - bbox.s) * ny];
+  const put = (i, c, k = 1) => { for (let q = 0; q < 3; q++) rgb[3 * i + q] = Math.max(0, Math.min(255, c[q] * k)); };
+  const wave = (x, y) => Math.sin(x * 0.045 + 1.3) * Math.cos(y * 0.052 - 0.4) + 0.5 * Math.sin(x * 0.11 + y * 0.07);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const x = i / m + bbox.w * 1000 % 50, y = j / m, v = wave(x, y), n = 0.92 + 0.16 * h(i, j);
+    put(j * nx + i, v > 0.35 ? [52, 70, 44] : v > -0.15 ? [98, 118, 72] : [168, 162, 150], n);
+  }
+  const fill = (ring, c, id) => {
+    const p = ring.map(px); let y0 = Infinity, y1 = -Infinity; for (const q of p) { y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+    for (let y = Math.max(0, Math.ceil(y0)); y <= Math.min(ny - 1, y1); y++) {
+      const xs = []; for (let i = 0; i < p.length; i++) { const a = p[i], b = p[(i + 1) % p.length]; if ((a[1] <= y) !== (b[1] <= y)) xs.push(a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])); }
+      xs.sort((a, b) => a - b);
+      for (let k = 0; k + 1 < xs.length; k += 2) for (let x = Math.max(0, Math.ceil(xs[k])); x <= Math.min(nx - 1, xs[k + 1]); x++) put(y * nx + x, c, 0.93 + 0.14 * h(x, y + id));
+    }
+  };
+  for (const e of elements) if (e.geometry && e.tags && e.tags.building) {
+    const t = h(e.id, 3), big = parseFloat(e.tags.height || e.tags['building:levels'] * 3 || 9);
+    fill(e.geometry, /gabled|hipped|pyramidal/.test(e.tags['roof:shape'] || '') || (t < 0.62 && big < 24) ? [176, 104, 76] : t < 0.8 ? [186, 184, 178] : t < 0.92 ? [226, 224, 218] : [112, 114, 118], e.id);
+  }
+  return { nx, ny, rgb };
 }

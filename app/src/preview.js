@@ -4,9 +4,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/three/OrbitControls.js';
 import { RoomEnvironment } from '../vendor/three/RoomEnvironment.js';
+import { ContactShading } from './shading.js';
 
 const WATER = new Set(['water', 'rivers', 'sea']);
-const MAT = { base: '#1d5345', fine: 'rgba(255,255,255,0.09)', bold: 'rgba(240,205,70,0.5)', fog: '#153d33' };
+const MAT = { base: '#33483f', fine: 'rgba(255,255,255,0.05)', bold: 'rgba(226,214,160,0.2)', fog: '#2b3d36' };
 
 function canvasTexture(size, draw, repeat = true) {
   const c = document.createElement('canvas');
@@ -49,9 +50,9 @@ const PATTERNS = {
   tiles: (g, n) => { g.fillStyle = '#828282'; g.fillRect(0, 0, n, n); g.fillStyle = 'rgba(100,100,100,0.5)'; for (let i = 0; i < 6; i++) g.fillRect(0, i * n / 6, n, n / 40); },
 };
 // which pattern a layer wears, how large one tile is in metres, and how strongly it shows
-const WEAR = { terrain: ['asphalt', 16, 0.1], paths: ['asphalt', 9, 0.12], green: ['grass', 26, 0.2], roads: ['asphalt', 7, 0.16], roofs: ['tiles', 2.4, 0.14] };
+const WEAR = { terrain: ['asphalt', 16, 0.1], paths: ['asphalt', 9, 0.12], green: ['grass', 26, 0.2], roads: ['asphalt', 7, 0.16], roofs: ['tiles', 2.4, 0.05] };
 // layers whose curves are shaded smooth; the others keep their facets
-const SMOOTH = new Set(['terrain', 'urban', 'green', 'roads', 'paths', 'markings', 'rails', 'water', 'rivers', 'sea']);
+const SMOOTH = new Set(['terrain', 'urban', 'green', 'roads', 'paths', 'markings', 'rails', 'water', 'rivers', 'sea', 'trees', 'vehicles', 'boats']);
 
 /** Normals that are smooth across gentle bends and sharp across real edges. Returns un-indexed arrays. */
 function creased(pos, idx, creaseDeg = 38) {
@@ -102,7 +103,7 @@ export class Preview {
     this.scene.fog = new THREE.Fog(MAT.fog, 1000, 2600);
     const pmrem = new THREE.PMREMGenerator(r);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.3;
+    this.scene.environmentIntensity = 0.42;
 
     this.camera = new THREE.PerspectiveCamera(30, 1, 1, 8000);
     this.camera.up.set(0, 0, 1);
@@ -111,13 +112,13 @@ export class Preview {
     this.controls.enabled = opts.interactive !== false;
     this.controls.addEventListener('change', () => this.render());
 
-    this.sun = new THREE.DirectionalLight(0xfff1dc, 3.0);
+    this.sun = new THREE.DirectionalLight(0xfff4e6, 2.3);
     this.sun.castShadow = true;
     this.sun.shadow.mapSize.set(4096, 4096);
     this.sun.shadow.bias = -0.0006;
-    this.sun.shadow.radius = 2.5;
+    this.sun.shadow.radius = 4;
     this.scene.add(this.sun, this.sun.target);
-    this.scene.add(new THREE.HemisphereLight(0xdfe9f2, 0x9a9482, 1.05));
+    this.scene.add(new THREE.HemisphereLight(0xdfe9f2, 0xa9a598, 1.0));
 
     this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, map: matTexture() }));
     this.ground.material.map.anisotropy = r.capabilities.getMaxAnisotropy();
@@ -138,6 +139,7 @@ export class Preview {
     this.size = 200; this.top = 10; this.mmPerM = 0.1;
     this.light = { az: 285, el: 38 };
     this.explodeBy = 0;
+    try { this.shading = new ContactShading(r, this.scene, this.camera); } catch { this.shading = null; }
     this.updateLight();
     this.fit();
     new ResizeObserver(() => this.resize()).observe(container);
@@ -149,12 +151,13 @@ export class Preview {
   resize() {
     const w = this.el.clientWidth || 1, h = this.el.clientHeight || 1;
     this.renderer.setSize(w, h, false);
+    if (this.shading) { const k = this.renderer.getPixelRatio(); this.shading.setSize(Math.round(w * k), Math.round(h * k)); }
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.render();
   }
 
-  render() { this.renderer.render(this.scene, this.camera); }
+  render() { if (this.shading) this.shading.render(); else this.renderer.render(this.scene, this.camera); }
 
   /** Lets the water drift, a few frames a second, only while it is on screen and someone may be looking. */
   flow() {
@@ -305,7 +308,7 @@ export class Preview {
     parts.forEach((l, order) => {
       const g = new THREE.BufferGeometry();
       if (SMOOTH.has(l.id)) {
-        const { P, N } = creased(l.positions, l.indices);
+        const { P, N } = creased(l.positions, l.indices, l.id === 'trees' ? 75 : 38);
         g.setAttribute('position', new THREE.BufferAttribute(P, 3));
         g.setAttribute('normal', new THREE.BufferAttribute(N, 3));
       } else {
@@ -327,6 +330,7 @@ export class Preview {
       mesh.castShadow = mesh.receiveShadow = true;
       this.group.add(mesh);
     });
+    if (this.shading) this.shading.radius = Math.max(3, Math.min(10, 16 * this.mmPerM));
     this.wet = parts.some((l) => WATER.has(l.id));
     this.flow();
     const first = !this.hasModel;

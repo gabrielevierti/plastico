@@ -6,7 +6,7 @@ import { seaPolygons } from '../app/src/core/coast.js';
 import { signedArea } from '../app/src/core/geo.js';
 import { parseColor, nearestColor } from '../app/src/core/osm.js';
 import { write3mf, writeStlZip, filamentPlan } from '../app/src/core/export.js';
-import { makeScene } from '../app/src/demo-scene.js';
+import { makeScene } from './scene.js';
 
 let failed = 0;
 const ok = (cond, msg) => { if (!cond) { failed++; console.log('  FAIL ' + msg); } else console.log('  ok   ' + msg); };
@@ -43,17 +43,17 @@ const circle = (scene, frac = 0.5) => {
 };
 const V = { layers: { vehicles: { on: true } } };
 const cases = [
-  { name: 'town, 1.5 km', scene: {}, params: {}, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true, wall: true, boats: true },
-  { name: 'town with waves on the water', scene: {}, params: { waves: true }, expect: ['water', 'sea', 'boats'], boats: true },
-  { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: V, expect: ['terrain', 'green', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], rim: true, windows: true, furniture: true },
-  { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: V, expect: ['roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], twoRails: true },
+  { name: 'town, 1.5 km', scene: {}, params: { layers: { boats: { on: true } } }, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true, wall: true, boats: true },
+  { name: 'town with waves on the water', scene: {}, params: { waves: true, layers: { boats: { on: true } } }, expect: ['water', 'sea', 'boats'], boats: true },
+  { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: { ...V, facade: 'windows' }, expect: ['terrain', 'green', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], rim: true, windows: true },
+  { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: { layers: { ...V.layers, furniture: { on: true } }, facade: 'windows' }, expect: ['roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture'], twoRails: true, furniture: true },
   { name: 'round frame, flat base, no sea', scene: { sizeM: 900, center: [-100, 0] }, params: { layers: { terrain: { on: false }, sea: { on: false } } }, shape: circle, expect: ['terrain', 'roads', 'buildings'], round: true },
   { name: 'hillside with three terrain colours', scene: { sizeM: 900, center: [380, 420] }, params: { layers: { terrain: { colors: ['#d8d2c2', '#b9a98a', '#8c7a5e'] } } }, expect: ['terrain', 'green', 'trees'], bands: 3 },
   { name: 'stretched town, 12 km, no buildings', scene: { sizeM: 12000, n: 241, k: 8, center: [0, 40] }, params: { widthMm: 200, layers: { buildings: { on: false } } }, expect: ['terrain', 'roads', 'sea', 'urban'] },
   { name: 'one filament, close up: markings are engraved', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: { layers: Object.fromEntries(['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture', 'boats'].map((id) => [id, { colors: ['#e8e4da'] }])) }, expect: ['terrain', 'roads', 'buildings'], mono: true, engraved: true },
-  { name: 'resin, 600 m: details from half the size', scene: { sizeM: 600, center: [120, 40] }, params: { printer: 'resin' }, expect: ['terrain', 'roads', 'markings', 'buildings'], windows: true },
+  { name: 'resin, 600 m: details from half the size', scene: { sizeM: 600, center: [120, 40] }, params: { printer: 'resin', facade: 'windows' }, expect: ['terrain', 'roads', 'markings', 'buildings'], windows: true },
   { name: 'filament, 600 m: too small for windows', scene: { sizeM: 600, center: [120, 40] }, params: {}, expect: ['terrain', 'roads', 'buildings'], noWindows: true },
-  { name: 'filament, 600 m, detail turned up: windows and markings appear', scene: { sizeM: 600, center: [120, 40] }, params: { detail: 2 }, expect: ['terrain', 'roads', 'markings', 'buildings', 'furniture'], windows: true },
+  { name: 'filament, 600 m, detail turned up: windows and markings appear', scene: { sizeM: 600, center: [120, 40] }, params: { detail: 2, facade: 'windows' }, expect: ['terrain', 'roads', 'markings', 'buildings'], windows: true },
   { name: 'neighbourhood, detail turned down: plain blocks', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: { detail: -2 }, expect: ['terrain', 'roads', 'buildings'], noWindows: true },
   { name: 'one filament', scene: { sizeM: 600, center: [120, 40] }, params: { layers: Object.fromEntries(['terrain', 'urban', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture', 'boats'].map((id) => [id, { colors: ['#e8e4da'] }])) }, expect: ['terrain', 'roads', 'buildings'], mono: true },
 ];
@@ -145,6 +145,7 @@ for (const cfg of cases) {
   if (cfg.boats) {
     ok(i.boats > 3 && ids.has('boats'), `boats float on the lake and the sea: ${i.boats}`);
   }
+  if (scene.aerial && i.lod.trees && !cfg.mono) ok(i.looked > i.buildings * 0.8 && i.trees > 100, `the photo is read: ${i.looked} roofs, ${i.trees} trees`);
   if (cfg.mono) ok(filamentPlan(res.layers).slots.length === 1, 'with one colour everywhere the model needs a single filament');
   if (cfg.bands) ok(res.layers.filter((l) => l.id === 'terrain').length === cfg.bands, `terrain is split into ${cfg.bands} elevation colours`);
   if (cfg.twoRails) ok(i.lod.twoRails && res.solids['rails#0'].decompose().length >= 4, 'each rail is drawn on its own');

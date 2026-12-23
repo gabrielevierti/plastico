@@ -157,8 +157,16 @@
       <label class="check"><input id="roofShapes" type="checkbox" checked><span data-i18n="roofShapes"></span></label>
       <label class="check"><input id="guessRoofs" type="checkbox" checked><span data-i18n="guessRoofs"></span></label>
       <label class="check"><input id="roofDetails" type="checkbox" checked><span data-i18n="roofDetails"></span></label>
-      <label class="check"><input id="windows" type="checkbox" checked><span data-i18n="windows"></span></label>
-      <small class="note lock" id="windowsNote" hidden></small>
+      <label class="check"><input id="photo" type="checkbox" checked><span data-i18n="photo"></span></label>
+      <small class="note" id="photoNote"></small>
+      <div class="field"><span data-i18n="facade"></span>
+        <div id="facade" class="seg" role="group">
+          <button type="button" data-facade="plain" data-i18n="fac_plain"></button>
+          <button type="button" data-facade="floors" data-i18n="fac_floors"></button>
+          <button type="button" data-facade="windows" data-i18n="fac_windows"></button>
+        </div>
+        <small class="note" id="facadeNote"></small>
+      </div>
       <div class="field"><span data-i18n="waterTop"></span>
         <div id="waterTop" class="seg" role="group">
           <button type="button" data-water="flat" data-i18n="water_flat"></button>

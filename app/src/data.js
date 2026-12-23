@@ -198,6 +198,42 @@ export function smooth(d, nx, ny, r = 1) {
   }
 }
 
+/**
+ * An aerial photo of the zone, resampled to a grid of at most `size` pixels a side, row 0 = south.
+ * Source: Esri World Imagery. Its terms allow tracing features from it to make vector data, with
+ * attribution; the photo itself is only read, never stored, shown or exported.
+ */
+const AERIAL = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
+export async function fetchAerial(bbox, widthM, heightM, onProgress = () => {}) {
+  const lat = (bbox.s + bbox.n) / 2, long = Math.max(widthM, heightM), mpp = Math.max(0.6, long / 1400);
+  let z = Math.min(18, Math.round(Math.log2(156543.034 * Math.cos(lat * Math.PI / 180) / mpp))), x0, x1, y0, y1;
+  for (;; z--) {
+    x0 = Math.floor(mercX(bbox.w, z) / 256); x1 = Math.floor(mercX(bbox.e, z) / 256); y0 = Math.floor(mercY(bbox.n, z) / 256); y1 = Math.floor(mercY(bbox.s, z) / 256);
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 49) break;
+  }
+  const W = (x1 - x0 + 1) * 256, H = (y1 - y0 + 1) * 256, cv = new OffscreenCanvas(W, H), g = cv.getContext('2d', { willReadFrequently: true }), jobs = [];
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) jobs.push([x, y]);
+  const total = jobs.length; let done = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    for (let j; (j = jobs.pop());) {
+      const res = await fetch(AERIAL.replace('{z}', z).replace('{y}', j[1]).replace('{x}', j[0]));
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      g.drawImage(await createImageBitmap(await res.blob()), (j[0] - x0) * 256, (j[1] - y0) * 256);
+      onProgress(++done, total);
+    }
+  }));
+  const src = g.getImageData(0, 0, W, H).data, real = 156543.034 * Math.cos(lat * Math.PI / 180) / 2 ** z;
+  const nx = Math.max(8, Math.round(widthM / real)), ny = Math.max(8, Math.round(heightM / real)), rgb = new Uint8Array(nx * ny * 3);
+  for (let j = 0; j < ny; j++) {
+    const sy = Math.min(H - 1, Math.max(0, Math.floor(mercY(bbox.s + (bbox.n - bbox.s) * (j + 0.5) / ny, z) - y0 * 256)));
+    for (let i = 0; i < nx; i++) {
+      const sx = Math.min(W - 1, Math.max(0, Math.floor(mercX(bbox.w + (bbox.e - bbox.w) * (i + 0.5) / nx, z) - x0 * 256))), a = 4 * (sy * W + sx), b = 3 * (j * nx + i);
+      rgb[b] = src[a]; rgb[b + 1] = src[a + 1]; rgb[b + 2] = src[a + 2];
+    }
+  }
+  return { nx, ny, rgb, tiles: total };
+}
+
 export async function searchPlace(q, lang) {
   const url = 'https://photon.komoot.io/api/?limit=6&q=' + encodeURIComponent(q) + (lang === 'en' ? '&lang=en' : '');
   const res = await fetch(url);

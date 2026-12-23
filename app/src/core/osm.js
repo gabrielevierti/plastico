@@ -165,7 +165,6 @@ export function parseOsm(elements, toXY) {
       if (t.natural === 'tree') out.trees.push({ p: toXY(el.lon, el.lat), id: el.id, conifer: t.leaf_type === 'needleleaved' });
       else if (t.highway === 'crossing') {
         out.crossings.push({ p: toXY(el.lon, el.lat), id: el.id });
-        if (t.crossing === 'traffic_signals') out.furniture.push({ kind: 'signal', p: toXY(el.lon, el.lat), id: el.id });
       }
       const kind = t.highway === 'street_lamp' ? 'lamp' : t.barrier === 'bollard' ? 'bollard' : t.highway === 'traffic_signals' ? 'signal'
         : t.highway === 'stop' || t.highway === 'give_way' || t.traffic_sign ? 'sign' : t.highway === 'bus_stop' || (t.public_transport === 'platform' && t.bus === 'yes') ? 'stop'
@@ -273,6 +272,14 @@ export function parseOsm(elements, toXY) {
       if (rings.length) out.green.push({ rings, kind: wood ? 1 : 0, trees: t.natural === 'wood' || t.landuse === 'forest', id: el.id, name: t.name });
     }
   }
+  const ends = new Map(), endKey = (p) => p[0].toFixed(3) + ':' + p[1].toFixed(3);
+  for (const r of out.roads) for (const p of [r.line[0], r.line[r.line.length - 1]]) { const k = endKey(p); if (!ends.has(k)) ends.set(k, []); ends.get(k).push(r); }
+  for (const r of out.roads) {
+    const near = [r.line[0], r.line[r.line.length - 1]].map((p) => ends.get(endKey(p)).filter((q) => q !== r && q.cls === r.cls && q.oneway === r.oneway));
+    if (!near[0].length || !near[1].length) continue;
+    r.even = Math.min(Math.max(...near[0].map((q) => q.width)), Math.max(...near[1].map((q) => q.width)));
+  }
+  for (const r of out.roads) if (r.even > r.width) r.width = r.even;
   return out;
 }
 
@@ -291,16 +298,16 @@ const DEFAULT_HEIGHT = {
 const FLAT_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', 'supermarket', 'office', 'hangar', 'garage',
   'garages', 'carport', 'roof', 'kiosk', 'service', 'hospital', 'parking', 'stadium', 'grandstand', 'train_station',
   'transportation', 'greenhouse', 'shed', 'school', 'university', 'college', 'construction', 'container']);
-const HOUSE_TYPES = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'farm', 'cabin', 'residential', 'chapel', 'church']);
+const HOUSE_TYPES = new Set(['house', 'detached', 'semidetached_house', 'terrace', 'bungalow', 'farm', 'cabin', 'villa', 'chapel', 'church']);
 const GREY_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', 'supermarket', 'office', 'hangar', 'garage',
   'garages', 'parking', 'train_station', 'transportation', 'service', 'stadium', 'grandstand']);
 const STONE_TYPES = new Set(['church', 'cathedral', 'chapel', 'civic', 'public', 'government', 'castle', 'monastery', 'temple', 'mosque', 'synagogue']);
 // Plaster tones of an ordinary street, picked per building so neighbours differ.
-// the plaster colours of an Italian street: creams, ochres, a salmon pink, off-white, a little grey and brick
-const PLASTER = ['#e6d9b8', '#dcb77a', '#d39a6a', '#f1ede2', '#d29a82', '#d8c9a8', '#e0c08a', '#c9705a', '#f1ede2', '#bdbab1', '#d29a82', '#e6d9b8'];
+// Unknown walls stay close to neutral, like the card of an architect's model: three quiet plasters.
+const PLASTER = ['#e8e3d8', '#d9d1c2', '#e8e3d8', '#cbc6bc', '#d9d1c2'];
 
 /** Heights in metres, roof description and the colours this building would like. */
-export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0) {
+export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, look = null) {
   const tags = b.tags;
   const type = tags.building && tags.building !== 'yes' ? tags.building : (tags['building:part'] && tags['building:part'] !== 'yes' ? tags['building:part'] : 'yes');
   let h = parseLength(tags.height) ?? parseLength(tags['building:height']);
@@ -308,6 +315,7 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0) 
   const roofLevels = parseFloat(tags['roof:levels']);
   if (!(h > 0)) {
     if (levels > 0) h = levels * levelHeight + (roofLevels > 0 ? roofLevels * levelHeight : 0);
+    else if (type === 'yes' && areaM2 > 0 && areaM2 < 70) h = 3;       // an unnamed speck is a cabin or a vent, not a house
     else h = DEFAULT_HEIGHT[type] ?? 9;
   }
   let min = parseLength(tags.min_height);
@@ -320,9 +328,9 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0) 
   let guessed = false;
   if (!shape) {
     // Only ordinary houses get a guessed roof; anything bigger stays flat unless the map says otherwise.
-    // Only small, low houses get a guessed roof; anything bigger stays flat unless the map says otherwise.
-    const homely = HOUSE_TYPES.has(type) || type === 'yes' || type === 'villa' || type === 'apartments';
-    if (guessRoofs && homely && h <= 10.5 && min === 0 && areaM2 >= 25 && areaM2 <= 380) { shape = 'hipped'; guessed = true; }
+    // The photo decides when there is one: tiles mean a pitched roof. Without it, only what the map calls a house.
+    const tiled = look ? look.tiled > 0.34 : guessRoofs && HOUSE_TYPES.has(type) && h <= 13;
+    if (tiled && min === 0 && h > 3.5) { shape = 'hipped'; guessed = true; }
     else shape = 'flat';
   }
   let roof = parseLength(tags['roof:height']);
@@ -331,11 +339,11 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0) 
   const seed = hash(b.id || Math.round(h * 977));
   const wall = parseColor(tags['building:colour']) || parseColor(tags['building:color']) ||
     WALL_MATERIAL[tags['building:material']] || WALL_MATERIAL[tags['building:facade:material']] ||
-    (GREY_TYPES.has(type) ? (seed < 0.5 ? '#b9b6ae' : '#a7a9a8') : STONE_TYPES.has(type) ? '#cfc6b0' : PLASTER[Math.floor(seed * PLASTER.length)]);
+    (GREY_TYPES.has(type) ? '#cbc6bc' : STONE_TYPES.has(type) ? '#d9d1c2' : PLASTER[Math.floor(seed * PLASTER.length)]);
   const pitched = shape !== 'flat';
   // flat roofs: gravel on most, dark felt on some
-  const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] ||
-    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#b5553a') : (seed * 7 % 1 < 0.3 ? '#63676b' : '#8e9296'));
-  return { h, min, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type, seed,
+  const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] || (look ? (pitched && look.tiled > 0.34 ? '#99614c' : look.color) : null) ||
+    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#99614c') : '#a5a49f');
+  return { h, min, known: levels > 0 || parseLength(tags.height) > 0, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type, seed,
     name: tags.name || tags['name:it'] || tags.official_name || null };
 }
