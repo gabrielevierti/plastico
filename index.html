@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plastico: stampa in 3D il posto che vuoi</title>
+<meta name="description" content="Scegli una zona sulla mappa: Plastico la ricostruisce con edifici, tetti, strade, binari, alberi, acqua e rilievo e ti dà un file a colori pronto per lo slicer. Gratis, nel browser.">
+<meta property="og:title" content="Plastico">
+<meta property="og:description" content="Mappe in rilievo a colori da stampare in 3D. Gratis, nel browser.">
+<meta property="og:image" content="landing/shots/og.jpg">
+<link rel="icon" href="assets/icon.svg">
+<link rel="stylesheet" href="assets/base.css">
+<link rel="stylesheet" href="landing/landing.css">
+<script type="importmap">{ "imports": { "three": "./app/vendor/three/three.module.js" } }</script>
+</head>
+<body class="landing">
+
+<header class="top onDark">
+  <a class="logo" href="./">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 22 16 28 29 22 16 16Z" fill="#e9c93b"/><path d="M3 16 16 22 29 16 16 10Z" fill="#7fb59f"/><path d="M3 10 16 16 29 10 16 4Z" fill="#f3f5f2"/></svg>
+    <span>Plastico</span>
+  </a>
+  <nav>
+    <a href="#passi" data-i18n="navSteps"></a>
+    <a href="#scala" data-i18n="navScale"></a>
+    <a href="#stampa" data-i18n="navPrint"></a>
+    <a href="https://github.com/gabrielevierti/plastico">GitHub</a>
+  </nav>
+  <div class="lang" role="group" aria-label="Lingua / Language">
+    <button type="button" data-lang="it">IT</button><button type="button" data-lang="en">EN</button>
+  </div>
+</header>
+
+<section class="hero" id="hero">
+  <div class="heroStage">
+    <div id="hero3d" aria-hidden="true"></div>
+    <div class="heroCopy" id="heroCopy">
+      <h1 data-i18n="h1"></h1>
+      <p data-i18n="lead"></p>
+      <div class="cta">
+        <a class="btn primary" href="app/" data-i18n="open"></a>
+        <a class="btn ghost" href="app/?demo&amp;size=380&amp;center=120,40&amp;vehicles&amp;step=3" data-i18n="tryDemo"></a>
+      </div>
+    </div>
+    <div class="partsCopy" id="partsCopy">
+      <h2 data-i18n="partsTitle"></h2>
+      <p data-i18n="partsText"></p>
+      <ol id="partsList"></ol>
+    </div>
+    <p class="heroNote" id="heroNote"></p>
+  </div>
+</section>
+
+<main>
+  <section class="steps" id="passi">
+    <h2 data-i18n="stepsTitle"></h2>
+    <div class="stepsGrid">
+      <ol id="stepList">
+        <li><button type="button" data-shot="1" aria-pressed="true"><b>1</b><span><strong data-i18n="s1"></strong><span data-i18n="s1t"></span></span></button></li>
+        <li><button type="button" data-shot="2"><b>2</b><span><strong data-i18n="s2"></strong><span data-i18n="s2t"></span></span></button></li>
+        <li><button type="button" data-shot="3"><b>3</b><span><strong data-i18n="s3"></strong><span data-i18n="s3t"></span></span></button></li>
+        <li><button type="button" data-shot="4"><b>4</b><span><strong data-i18n="s4"></strong><span data-i18n="s4t"></span></span></button></li>
+        <li><button type="button" data-shot="5"><b>5</b><span><strong data-i18n="s5"></strong><span data-i18n="s5t"></span></span></button></li>
+      </ol>
+      <figure class="screen">
+        <img id="stepShot" src="landing/shots/step1.svg" alt="" width="1440" height="900">
+      </figure>
+    </div>
+  </section>
+
+  <section class="scale" id="scala">
+    <div class="scaleHead">
+      <h2 data-i18n="scaleTitle"></h2>
+      <p data-i18n="scaleLead"></p>
+    </div>
+    <div class="seg" id="scaleTabs" role="group">
+      <button type="button" data-scale="a" aria-pressed="true"><b>1 : 1 000</b><span data-i18n="scA"></span></button>
+      <button type="button" data-scale="b"><b>1 : 5 000</b><span data-i18n="scB"></span></button>
+      <button type="button" data-scale="c"><b>1 : 60 000</b><span data-i18n="scC"></span></button>
+    </div>
+    <div class="scaleBody">
+      <figure><img id="scaleShot" src="landing/shots/scale-a.webp" alt="" width="1200" height="800"></figure>
+      <ul id="scaleList"></ul>
+    </div>
+  </section>
+
+  <section class="print" id="stampa">
+    <h2 data-i18n="printTitle"></h2>
+    <dl>
+      <div><dt data-i18n="p1"></dt><dd data-i18n="p1t"></dd></div>
+      <div><dt data-i18n="p2"></dt><dd data-i18n="p2t"></dd></div>
+      <div><dt data-i18n="p3"></dt><dd data-i18n="p3t"></dd></div>
+      <div><dt data-i18n="p4"></dt><dd data-i18n="p4t"></dd></div>
+    </dl>
+    <a class="btn primary big" href="app/" data-i18n="open"></a>
+  </section>
+</main>
+
+<footer class="foot">
+  <p data-i18n="foot1"></p>
+  <p data-i18n="foot2"></p>
+</footer>
+
+<script type="module" src="landing/landing.js"></script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "plastico",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "start": "python3 -m http.server 8080",
+    "test": "node test/run.mjs",
+    "bake": "node tools/bake-hero.mjs",
+    "shots": "node tools/shots.mjs"
+  }
+}

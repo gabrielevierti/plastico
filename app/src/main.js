@@ -1,0 +1,629 @@
+import { setLang, getLang, t } from './i18n.js';
+import { makeProjection } from './core/geo.js';
+import { DEFAULTS, LAYER_ORDER, MAX_COLORS, detailFor } from './core/build.js';
+import { write3mf, writeStlZip, filamentPlan, PRINTERS } from './core/export.js';
+import { fetchOsm, fetchDem, searchPlace, tierFor, LIMITS } from './data.js';
+import { Preview } from './preview.js';
+
+const $ = (id) => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const QUERY = new URLSearchParams(location.search);
+const DEMO = QUERY.has('demo');
+const BED = 256;
+const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'vehicles'];
+const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles']);
+const NEEDS = { paths: ['kerbs', 0.2], trees: ['trees', 0.2], vehicles: ['vehicles', 0.45] };
+const REASSIGN = new Set(['buildings', 'roofs', 'vehicles']);   // a colour change moves features between parts
+const SPARE = {
+  terrain: ['#b9a98a', '#8c7a5e', '#6e6253'], buildings: ['#c9705a', '#f0efe9', '#b9b6ae', '#d9ab72'], roofs: ['#6f7378', '#7fa596', '#b5553a'],
+  green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'],
+};
+// Ready-made palettes sized for the filaments you actually have.
+const GROUND = '#d8d2c2', DARK = '#4a4c50', BLUE = '#5b96bd', LEAF = '#8fb37c', WHITE = '#f0efe9';
+const PRESETS = {
+  four: (wet) => ({ terrain: [GROUND], paths: [GROUND], roads: [DARK], rails: [DARK], buildings: [WHITE], roofs: [WHITE],
+    green: [wet ? GROUND : LEAF], trees: [wet ? GROUND : LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: null }),
+  eight: () => ({ terrain: [GROUND], paths: ['#bdb9ae'], roads: [DARK], rails: [DARK], buildings: ['#e6d9b8'], roofs: ['#b5553a'],
+    green: ['#9dbf86', '#5f8f5a'], trees: ['#5f8f5a'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: null }),
+  full: () => Object.fromEntries(Object.entries(DEFAULTS.layers).map(([id, L]) => [id, id === 'vehicles' ? null : L.colors.slice()])),
+};
+function applyPreset(name) {
+  const wet = !!state.model && state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
+  const set = PRESETS[name](wet);
+  for (const [id, colors] of Object.entries(set)) {
+    const L = state.params.layers[id];
+    if (colors) { L.colors = colors.slice(); if (id !== 'vehicles') L.on = true; } else L.on = false;
+  }
+  renderLayers(); markStale();
+}
+const EXAMPLES = [
+  { name: 'Milano, Porta Venezia', center: [9.2050, 45.4745], zoom: 15.3 },
+  { name: 'Vernazza', center: [9.6836, 44.1352], zoom: 15.6 },
+  { name: 'Bellagio', center: [9.2579, 45.9840], zoom: 13.4 },
+  { name: 'Cervino', center: [7.6586, 45.9763], zoom: 11.4 },
+  { name: 'Isola d\'Elba', center: [10.27, 42.78], zoom: 10.2 },
+];
+
+const state = {
+  step: 1,
+  params: JSON.parse(JSON.stringify(DEFAULTS)),
+  shapeKind: 'rect', draw: [], drawClosed: false,
+  bbox: null, shape: null, tier: 'city', geo: null,
+  model: null, stale: true, busy: false, queued: false, failed: false,
+  scene: { bg: 'mat', az: 285, el: 38, shadows: true },
+  demoScene: null,
+};
+const cache = { osm: new Map(), dem: new Map() };
+let map = null, preview = null, timer = 0;
+
+// ---- language ----------------------------------------------------------------
+function initLang() {
+  let l = (navigator.language || 'it').toLowerCase().startsWith('it') ? 'it' : 'en';
+  try { l = localStorage.getItem('plastico.lang') || l; } catch { /* private mode */ }
+  if (QUERY.get('lang')) l = QUERY.get('lang');
+  applyLang(l);
+  for (const b of document.querySelectorAll('.lang button')) {
+    b.addEventListener('click', () => {
+      applyLang(b.dataset.lang);
+      try { localStorage.setItem('plastico.lang', b.dataset.lang); } catch { /* ignore */ }
+    });
+  }
+}
+function applyLang(l) {
+  setLang(l);
+  for (const b of document.querySelectorAll('.lang button')) b.setAttribute('aria-pressed', String(b.dataset.lang === getLang()));
+  renderLayers(); updateArea(true); updateSize(); renderScene(); renderStats(); renderExport(); renderStatus();
+}
+
+// ---- steps -------------------------------------------------------------------
+function goto(step) {
+  if (step > 1 && (!state.bbox || state.tier === 'tooBig' || state.tier === 'tooSmall')) step = 1;
+  if (step > 1 && state.shapeKind === 'draw' && !state.drawClosed) step = 1;
+  state.step = Math.max(1, Math.min(5, step));
+  for (const b of document.querySelectorAll('.steps button')) {
+    if (Number(b.dataset.step) === state.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
+  }
+  for (const s of document.querySelectorAll('[data-panel]')) s.hidden = Number(s.dataset.panel) !== state.step;
+  $('mapWrap').hidden = state.step !== 1;
+  $('viewWrap').hidden = state.step === 1;
+  $('prev').disabled = state.step === 1;
+  $('next').hidden = state.step === 5;
+  if (state.step === 1) { if (map) map.resize(); layoutFrame(); }
+  else {
+    ensurePreview(); updateSize(); renderLayers(); renderExport();
+    if (!state.model || state.stale) schedule(60);
+  }
+  renderStatus();
+}
+
+// ---- step 1: area ------------------------------------------------------------
+async function initMap() {
+  if (DEMO) {
+    const { makeScene } = await import('./demo-scene.js');
+    const size = Number(QUERY.get('size')) || 1500;
+    const center = (QUERY.get('center') || '0,40').split(',').map(Number);
+    const k = Number(QUERY.get('k')) || 1;
+    state.demoScene = makeScene({ sizeM: size, center, k, n: size < 600 ? 121 : k > 1 ? 241 : 161 });
+    state.bbox = state.demoScene.bbox;
+    $('map').append(el('p', { className: 'empty', textContent: t('demo') }));
+    $('frame').hidden = true; $('frameLabel').hidden = true;
+    updateArea();
+    return;
+  }
+  try {
+    const maplibregl = await import('../vendor/maplibre/maplibre-gl.mjs');
+    map = new maplibregl.Map({
+      container: 'map', style: 'https://tiles.openfreemap.org/styles/liberty',
+      center: EXAMPLES[0].center, zoom: EXAMPLES[0].zoom, dragRotate: false, pitchWithRotate: false, maxPitch: 0,
+    });
+    map.touchZoomRotate.disableRotation();
+    map.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+    map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-left');
+    map.on('move', readFrame);
+    map.on('load', () => {
+      map.addSource('draw', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      map.addLayer({ id: 'draw-fill', type: 'fill', source: 'draw', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': '#e9c93b', 'fill-opacity': 0.22 } });
+      map.addLayer({ id: 'draw-case', type: 'line', source: 'draw', paint: { 'line-color': '#10201b', 'line-width': 5 } });
+      map.addLayer({ id: 'draw-line', type: 'line', source: 'draw', paint: { 'line-color': '#e9c93b', 'line-width': 2.5 } });
+      map.addLayer({ id: 'draw-pts', type: 'circle', source: 'draw', filter: ['==', '$type', 'Point'], paint: { 'circle-radius': 5, 'circle-color': '#e9c93b', 'circle-stroke-color': '#10201b', 'circle-stroke-width': 2 } });
+      readFrame(); paintDraw();
+    });
+    map.on('click', (e) => {
+      if (state.shapeKind !== 'draw' || state.drawClosed) return;
+      state.draw.push([e.lngLat.lng, e.lngLat.lat]);
+      paintDraw(); readFrame();
+    });
+    map.on('dblclick', (e) => {
+      if (state.shapeKind !== 'draw' || state.drawClosed) return;
+      e.preventDefault();
+      closeDraw();
+    });
+  } catch (err) {
+    $('map').append(el('p', { className: 'empty', textContent: String(err.message || err) }));
+  }
+  new ResizeObserver(layoutFrame).observe($('mapWrap'));
+  layoutFrame();
+}
+
+/** The template shape, in screen pixels of the map pane. */
+function screenShape() {
+  const wrap = $('mapWrap'), W = wrap.clientWidth, H = wrap.clientHeight, cx = W / 2, cy = H / 2;
+  if (state.shapeKind === 'rect') {
+    const ratio = Number($('ratio').value);
+    const w = Math.min(W * 0.74, H * 0.74 * ratio), h = w / ratio;
+    return [[cx - w / 2, cy - h / 2], [cx + w / 2, cy - h / 2], [cx + w / 2, cy + h / 2], [cx - w / 2, cy + h / 2]];
+  }
+  const r = Math.min(W, H) * 0.37, n = state.shapeKind === 'hex' ? 6 : 72, pts = [];
+  for (let k = 0; k < n; k++) pts.push([cx + Math.cos(k / n * 2 * Math.PI) * r, cy + Math.sin(k / n * 2 * Math.PI) * r]);
+  return pts;
+}
+
+function layoutFrame() {
+  const wrap = $('mapWrap');
+  if (wrap.hidden || DEMO) return;
+  const W = wrap.clientWidth, H = wrap.clientHeight;
+  const svg = $('frame');
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  const drawing = state.shapeKind === 'draw';
+  svg.hidden = drawing;
+  if (!drawing) {
+    const pts = screenShape();
+    const d = 'M' + pts.map((p) => p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('L') + 'Z';
+    $('frameMask').setAttribute('d', `M0 0H${W}V${H}H0Z${d}`);
+    $('frameLine').setAttribute('d', d);
+    const top = pts.reduce((a, p) => (p[1] < a[1] ? p : a));
+    const left = Math.min(...pts.map((p) => p[0]));
+    Object.assign($('frameLabel').style, { left: (state.shapeKind === 'rect' ? left : top[0] - 40) + 'px', top: (top[1] - 30) + 'px' });
+  }
+  $('frameLabel').hidden = drawing;
+  readFrame();
+}
+
+function readFrame() {
+  if (!map || $('mapWrap').hidden) return;
+  let ring;
+  if (state.shapeKind === 'draw') {
+    ring = state.drawClosed ? state.draw : null;
+    if (!ring) { state.bbox = null; state.shape = null; updateArea(); return; }
+  } else ring = screenShape().map((p) => { const q = map.unproject(p); return [q.lng, q.lat]; });
+  const lons = ring.map((p) => p[0]), lats = ring.map((p) => p[1]);
+  state.bbox = { w: Math.min(...lons), e: Math.max(...lons), s: Math.min(...lats), n: Math.max(...lats) };
+  state.shape = state.shapeKind === 'rect' ? null : ring;
+  updateArea();
+}
+
+function paintDraw() {
+  if (!map || !map.getSource('draw')) return;
+  const features = [];
+  if (state.shapeKind === 'draw' && state.draw.length) {
+    for (const p of state.draw) features.push({ type: 'Feature', geometry: { type: 'Point', coordinates: p }, properties: {} });
+    if (state.drawClosed) features.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [state.draw.concat([state.draw[0]])] }, properties: {} });
+    else if (state.draw.length > 1) features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: state.draw }, properties: {} });
+  }
+  map.getSource('draw').setData({ type: 'FeatureCollection', features });
+  $('drawClose').disabled = state.drawClosed || state.draw.length < 3;
+}
+function closeDraw() {
+  // a double click also sent two clicks: drop points that sit on the previous one
+  const pts = state.draw.filter((p, i, a) => i === 0 || Math.hypot(p[0] - a[i - 1][0], p[1] - a[i - 1][1]) > 1e-7);
+  if (pts.length < 3) { $('tierMsg').textContent = t('drawNeed'); state.draw = pts; paintDraw(); return; }
+  state.draw = pts; state.drawClosed = true;
+  paintDraw(); readFrame();
+}
+function setShape(kind) {
+  state.shapeKind = kind;
+  for (const b of document.querySelectorAll('#shapes button')) b.setAttribute('aria-pressed', String(b.dataset.shape === kind));
+  $('ratioField').hidden = kind !== 'rect';
+  $('drawTools').hidden = kind !== 'draw';
+  if (map) { if (kind === 'draw') map.doubleClickZoom.disable(); else map.doubleClickZoom.enable(); map.getCanvas().style.cursor = kind === 'draw' ? 'crosshair' : ''; }
+  if (DEMO) { if (state.demoScene) demoShape(); } else { paintDraw(); layoutFrame(); }
+}
+function demoShape() {
+  const b = state.demoScene.bbox, cx = (b.w + b.e) / 2, cy = (b.s + b.n) / 2;
+  const n = state.shapeKind === 'hex' ? 6 : state.shapeKind === 'circle' ? 72 : 0;
+  state.shape = n ? Array.from({ length: n }, (_, k) => [cx + Math.cos(k / n * 2 * Math.PI) * (b.e - b.w) / 2, cy + Math.sin(k / n * 2 * Math.PI) * (b.n - b.s) / 2]) : null;
+  markStale();
+}
+
+function updateArea(quiet) {
+  if (!state.bbox) {
+    $('areaSize').textContent = '–'; $('tierMsg').textContent = state.shapeKind === 'draw' ? '' : $('tierMsg').textContent;
+    $('next').disabled = state.step === 1;
+    return;
+  }
+  const g = state.geo = makeProjection(state.bbox);
+  const km = (m) => (m >= 10000 ? (m / 1000).toFixed(0) : m >= 1000 ? (m / 1000).toFixed(1) : (m / 1000).toFixed(2)) + ' km';
+  const txt = `${km(g.widthM)} × ${km(g.heightM)}`;
+  $('areaSize').textContent = txt;
+  $('frameLabel').textContent = txt;
+  state.tier = tierFor(Math.max(g.widthM, g.heightM) / 1000);
+  const msg = $('tierMsg');
+  msg.textContent = t('tier_' + state.tier, { max: LIMITS.maxKm });
+  msg.dataset.level = state.tier === 'tooBig' || state.tier === 'tooSmall' ? 'bad' : 'ok';
+  $('next').disabled = state.step === 1 && msg.dataset.level === 'bad';
+  if (!quiet) { state.stale = true; }
+}
+
+function initArea() {
+  const list = $('searchResults');
+  $('searchForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const q = $('searchInput').value.trim();
+    if (!q || !map) return;
+    list.innerHTML = '';
+    try {
+      const hits = await searchPlace(q, getLang());
+      if (!hits.length) { list.append(el('li', { className: 'note', textContent: t('noResults') })); return; }
+      for (const h of hits) {
+        const b = el('button', { type: 'button', textContent: h.label });
+        b.addEventListener('click', () => {
+          if (h.extent) map.fitBounds([[h.extent[0], h.extent[3]], [h.extent[2], h.extent[1]]], { maxZoom: 15.5, padding: 80 });
+          else map.flyTo({ center: [h.lon, h.lat], zoom: 15 });
+          list.innerHTML = '';
+        });
+        list.append(el('li', {}, b));
+      }
+    } catch { list.append(el('li', { className: 'note', textContent: t('searchError') })); }
+  });
+  for (const ex of EXAMPLES) {
+    const b = el('button', { type: 'button', textContent: ex.name });
+    b.addEventListener('click', () => map && map.flyTo({ center: ex.center, zoom: ex.zoom }));
+    $('examples').append(b);
+  }
+  $('ratio').addEventListener('change', layoutFrame);
+  for (const b of document.querySelectorAll('#shapes button')) b.addEventListener('click', () => setShape(b.dataset.shape));
+  $('drawClose').addEventListener('click', closeDraw);
+  $('drawReset').addEventListener('click', () => { state.draw = []; state.drawClosed = false; paintDraw(); readFrame(); });
+}
+
+// ---- step 2: size ------------------------------------------------------------
+function effectiveWidth() {
+  const g = state.geo, w = Number($('widthMm').value);
+  return g ? Math.min(w, BED, BED * g.widthM / g.heightM) : w;
+}
+const mmPerM = () => (state.geo ? effectiveWidth() / state.geo.widthM : 0.12);
+function updateSize() {
+  const g = state.geo, w = effectiveWidth();
+  $('widthOut').textContent = w.toFixed(0) + ' mm';
+  $('baseOut').textContent = Number($('baseMm').value).toFixed(1) + ' mm';
+  $('zExagOut').textContent = '× ' + Number($('zExag').value).toFixed(1);
+  $('bScaleOut').textContent = '× ' + Number($('bScale').value).toFixed(1);
+  $('guessRoofs').disabled = !$('roofShapes').checked;
+  if (g) {
+    const depth = w * g.heightM / g.widthM, scale = Math.round(g.widthM * 1000 / w);
+    $('depthOut').textContent = depth.toFixed(0) + ' mm';
+    $('scaleOut').textContent = '1 : ' + scale.toLocaleString(getLang());
+    $('readout').textContent = `${w.toFixed(0)} × ${depth.toFixed(0)} mm, 1 : ${scale.toLocaleString(getLang())}`;
+    $('readout').hidden = false;
+  }
+}
+function initSize() {
+  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs']) {
+    $(id).addEventListener('input', () => { updateSize(); renderLayers(); markStale(); });
+  }
+}
+function collectParams() {
+  const p = JSON.parse(JSON.stringify(state.params));
+  p.widthMm = effectiveWidth();
+  p.baseMm = Number($('baseMm').value);
+  p.zExag = Number($('zExag').value);
+  p.buildingScale = Number($('bScale').value);
+  p.roofShapes = $('roofShapes').checked;
+  p.guessRoofs = $('guessRoofs').checked;
+  if (state.tier !== 'city') for (const id of CITY_ONLY) p.layers[id].on = false;
+  return p;
+}
+
+// ---- step 3: layers ----------------------------------------------------------
+function renderLayers() {
+  const box = $('layers');
+  if (!box) return;
+  box.innerHTML = '';
+  const s = mmPerM(), lod = detailFor(s), now = Math.round(1000 / s).toLocaleString(getLang());
+  for (const id of UI_LAYERS) {
+    const L = state.params.layers[id];
+    const cityLock = CITY_ONLY.has(id) && state.tier !== 'city';
+    const scaleLock = NEEDS[id] && id !== 'paths' && !lod[NEEDS[id][0]];
+    const row = el('div', { className: 'layer' + (!L.on || cityLock ? ' off' : '') });
+    const cb = el('input', { type: 'checkbox', className: 'layerToggle', checked: L.on && !cityLock, disabled: cityLock, id: 'on_' + id });
+    cb.addEventListener('change', () => { L.on = cb.checked; row.classList.toggle('off', !L.on); renderFilaments(); markStale(); });
+    row.append(cb, el('label', { htmlFor: cb.id, textContent: t('L_' + id) }));
+    if (L.raise !== undefined) {
+      const raise = el('input', { type: 'number', className: 'raise', min: -1, max: 2, step: 0.1, value: L.raise, title: t('raise') });
+      raise.setAttribute('aria-label', `${t('L_' + id)}: ${t('raise')}`);
+      raise.addEventListener('change', () => { L.raise = Math.max(-1, Math.min(2, Number(raise.value) || 0)); raise.value = L.raise; markStale(); });
+      row.append(raise);
+    } else row.append(el('span'));
+    const sw = el('div', { className: 'swatches' });
+    L.colors.forEach((c, k) => {
+      const input = el('input', { type: 'color', value: c });
+      input.setAttribute('aria-label', `${t('L_' + id)} ${k + 1}`);
+      input.addEventListener('input', () => {
+        L.colors[k] = input.value;
+        const part = state.model && state.model.layers.find((x) => x.id === id && x.k === k);
+        if (part) { part.color = input.value; if (preview) preview.setColor(part.key, input.value); }
+        renderFilaments(); renderStats(); renderExport();
+      });
+      input.addEventListener('change', () => { if (REASSIGN.has(id) && L.colors.length > 1) markStale(); });
+      sw.append(input);
+    });
+    if (MAX_COLORS[id] > 1) {
+      const add = el('button', { type: 'button', textContent: '+', title: t('addColor'), disabled: L.colors.length >= MAX_COLORS[id] });
+      add.setAttribute('aria-label', `${t('L_' + id)}: ${t('addColor')}`);
+      add.addEventListener('click', () => { const pool = SPARE[id] || ['#b9b6ae']; L.colors.push(pool[(L.colors.length - 1) % pool.length]); renderLayers(); markStale(); });
+      const rem = el('button', { type: 'button', textContent: '−', title: t('removeColor'), disabled: L.colors.length <= 1 });
+      rem.setAttribute('aria-label', `${t('L_' + id)}: ${t('removeColor')}`);
+      rem.addEventListener('click', () => { L.colors.pop(); renderLayers(); markStale(); });
+      sw.append(add, rem);
+    }
+    row.append(sw);
+    if (cityLock) row.append(el('small', { className: 'lock', textContent: t('needCity') }));
+    else if (scaleLock) row.append(el('small', { className: 'lock', textContent: t('fromScale', { n: Math.round(1000 / NEEDS[id][1]).toLocaleString(getLang()), now }) }));
+    else if (STR_HINT.has(id)) row.append(el('small', { textContent: t('H_' + id) }));
+    box.append(row);
+  }
+  renderFilaments();
+}
+const STR_HINT = new Set(['terrain', 'buildings', 'roofs', 'green', 'paths', 'rails', 'trees', 'vehicles']);
+
+/** The filament list: from the model when there is one, otherwise from the settings. */
+function currentPlan() {
+  if (state.model && !state.stale) return filamentPlan(state.model.layers);
+  const parts = [];
+  for (const id of LAYER_ORDER) {
+    const L = state.params.layers[id];
+    if (!L.on || (CITY_ONLY.has(id) && state.tier !== 'city')) continue;
+    L.colors.forEach((color, k) => parts.push({ id, k, color, name: t('L_' + id) }));
+  }
+  return filamentPlan(parts);
+}
+function renderFilaments() {
+  for (const box of [$('filaments'), $('filaments2')]) {
+    if (!box) continue;
+    const { slots } = currentPlan();
+    box.innerHTML = '';
+    box.append(el('h3', { textContent: `${t('filaments')}: ${t('filamentsN', { n: slots.length })}` }));
+    const ol = el('ol');
+    slots.forEach((sl, i) => {
+      const names = [...new Set(sl.parts.map((p) => { const id = p.replace(/-\d+$/, ''); return state.params.layers[id] ? t('L_' + id) : p; }))];
+      const sw = el('i'); sw.style.background = sl.color;
+      ol.append(el('li', {}, sw, el('b', { textContent: t('slot', { n: i + 1 }) }), el('span', { textContent: names.join(', ') })));
+    });
+    box.append(ol);
+    if (slots.length > 4) box.append(el('p', { className: 'warn', textContent: t('filamentsWarn') }));
+  }
+}
+
+// ---- step 4: scene and generation --------------------------------------------
+function ensurePreview() {
+  if (preview) return;
+  try {
+    preview = new Preview($('view'), { background: state.scene.bg });
+    preview.setLight(state.scene.az, state.scene.el);
+    if (state.model) { preview.setLayers(state.model.layers, state.model.info); $('viewEmpty').hidden = true; }
+  } catch (err) { $('viewEmpty').textContent = String(err.message || err); }
+}
+function renderScene() {
+  for (const b of document.querySelectorAll('#backgrounds button')) b.setAttribute('aria-pressed', String(b.dataset.bg === state.scene.bg));
+  const dirs = getLang() === 'it' ? ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'] : ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+  $('sunAzOut').textContent = dirs[Math.round(state.scene.az / 45) % 8] + ' ' + state.scene.az + '°';
+  $('sunElOut').textContent = state.scene.el + '°';
+  $('generate').textContent = t(state.model ? 'regenerate' : 'generate');
+  $('generate').disabled = state.busy;
+}
+function initScene() {
+  for (const b of document.querySelectorAll('#backgrounds button')) {
+    b.addEventListener('click', () => { state.scene.bg = b.dataset.bg; if (preview) preview.setBackground(state.scene.bg); renderScene(); });
+  }
+  const light = () => {
+    state.scene.az = Number($('sunAz').value); state.scene.el = Number($('sunEl').value);
+    if (preview) preview.setLight(state.scene.az, state.scene.el);
+    renderScene();
+  };
+  $('sunAz').addEventListener('input', light);
+  $('sunEl').addEventListener('input', light);
+  $('shadows').addEventListener('change', () => { state.scene.shadows = $('shadows').checked; if (preview) preview.setShadows(state.scene.shadows); });
+  $('generate').addEventListener('click', () => generate());
+  $('retry').addEventListener('click', () => generate());
+}
+
+function markStale() {
+  state.stale = true;
+  renderFilaments();
+  if (state.step > 1) schedule(700);
+}
+function schedule(ms) {
+  clearTimeout(timer);
+  timer = setTimeout(() => { if (state.step > 1 && state.bbox) generate(); }, ms);
+}
+function renderStatus(stage) {
+  const box = $('status');
+  if (state.step === 1) { box.hidden = true; return; }
+  if (state.busy) {
+    box.hidden = false; box.className = 'status';
+    $('statusText').textContent = t(state.model ? 'stale' : 'working') + (stage ? ': ' + stage.toLowerCase() : '…');
+    $('retry').hidden = true;
+  } else if (state.failed) {
+    box.hidden = false; box.className = 'status bad';
+    $('statusText').textContent = t('errorTitle') + '. ' + state.failed;
+    $('retry').hidden = false;
+  } else box.hidden = true;
+}
+function logLine(text) {
+  const li = el('li', { className: 'run', textContent: text });
+  $('log').append(li);
+  renderStatus(text);
+  const t0 = performance.now();
+  return {
+    li,
+    set: (extra) => { li.textContent = text + ', ' + extra; },
+    done: (extra) => { li.className = ''; li.textContent = `${text}${extra ? ', ' + extra : ''} (${((performance.now() - t0) / 1000).toFixed(1)} s)`; },
+    fail: (msg) => { li.className = 'fail'; li.textContent = `${text}: ${msg}`; },
+  };
+}
+
+async function generate() {
+  if (!state.bbox) return;
+  if (state.busy) { state.queued = true; return; }
+  clearTimeout(timer);
+  state.busy = true; state.failed = false; state.stale = false;
+  renderScene(); renderStatus();
+  $('error').hidden = true; $('warnings').innerHTML = ''; $('log').innerHTML = '';
+  const started = performance.now();
+  const warnings = [];
+  try {
+    const bbox = { ...state.bbox }, shape = state.shape ? state.shape.map((p) => p.slice()) : null;
+    const geo = makeProjection(bbox), tier = state.tier;
+    const params = collectParams();
+    const key = [bbox.w, bbox.s, bbox.e, bbox.n].map((v) => v.toFixed(6)).join(',');
+    let dem, osmText = null, elements = null;
+    if (state.demoScene) {
+      dem = state.demoScene.dem; elements = state.demoScene.elements;
+    } else {
+      const wantOsm = LAYER_ORDER.some((id) => id !== 'terrain' && params.layers[id].on);
+      const osmJob = (async () => {
+        if (!wantOsm) return null;
+        const line = logLine(t('p_osm'));
+        const k = key + tier;
+        if (cache.osm.has(k)) { line.done(t('cached')); return cache.osm.get(k); }
+        try {
+          const text = await fetchOsm(bbox, tier, (h) => line.set(t('p_server', { h })));
+          cache.osm.clear(); cache.osm.set(k, text);
+          line.done((text.length / 1e6).toFixed(1) + ' MB');
+          return text;
+        } catch (err) { line.fail(err.message); warnings.push('noOsm'); return null; }
+      })();
+      const demJob = (async () => {
+        const line = logLine(t('p_dem'));
+        if (cache.dem.has(key)) { line.done(t('cached')); return cache.dem.get(key); }
+        try {
+          const d = await fetchDem(bbox, geo.widthM, geo.heightM, 321, (a, b) => line.set(t('p_tiles', { a, b })));
+          cache.dem.clear(); cache.dem.set(key, d);
+          line.done(`${d.nx} × ${d.ny}`);
+          return d;
+        } catch (err) { line.fail(err.message); throw err; }
+      })();
+      [osmText, dem] = await Promise.all([osmJob, demJob]);
+    }
+    const result = await runWorker({ bbox, shape, dem: { nx: dem.nx, ny: dem.ny, data: dem.data }, osmText, elements, params });
+    warnings.push(...result.warnings);
+    const hadModel = !!state.model;
+    state.model = { layers: result.layers, info: result.info };
+    $('viewEmpty').hidden = true;
+    ensurePreview();
+    if (preview) preview.setLayers(result.layers, result.info, hadModel);
+    logLine(t('p_done', { s: ((performance.now() - started) / 1000).toFixed(1) })).li.className = '';
+  } catch (err) {
+    state.failed = String(err.message || err);
+    $('error').hidden = false;
+    $('errorText').textContent = state.failed;
+  }
+  for (const w of [...new Set(warnings)]) $('warnings').append(el('li', { textContent: t('w_' + w) }));
+  state.busy = false;
+  renderScene(); renderStats(); renderFilaments(); renderExport(); renderStatus();
+  if (state.queued || state.stale) { state.queued = false; schedule(50); }
+}
+
+function runWorker(payload) {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+    let line = null, last = '';
+    worker.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === 'progress') {
+        const label = t('p_' + m.key);
+        if (label !== last) { if (line) line.done(); line = logLine(label); last = label; }
+      } else if (m.type === 'done') { if (line) line.done(); worker.terminate(); resolve(m); }
+      else if (m.type === 'error') { if (line) line.fail(m.message); worker.terminate(); reject(new Error(m.message)); }
+    };
+    worker.onerror = (e) => { worker.terminate(); reject(new Error(e.message || 'worker error')); };
+    worker.postMessage(payload);
+  });
+}
+
+function renderStats() {
+  const box = $('stats');
+  if (!box) return;
+  if (!state.model) { box.hidden = true; return; }
+  const { layers, info } = state.model;
+  const n = (v) => Math.round(v).toLocaleString(getLang());
+  box.innerHTML = '';
+  box.append(el('span', { className: 'sum', textContent: `${t('stats')}: ${info.widthMm.toFixed(0)} × ${info.heightMm.toFixed(0)} × ${info.topMm.toFixed(1)} mm, 1 : ${n(info.scale)}` }));
+  const byId = new Map();
+  for (const l of layers) { if (!byId.has(l.id)) byId.set(l.id, { tris: 0, colors: [] }); const g = byId.get(l.id); g.tris += l.indices.length / 3; g.colors.push(l.color); }
+  for (const [id, g] of byId) {
+    const name = el('span');
+    for (const c of g.colors) { const i = el('i'); i.style.background = c; name.append(i); }
+    name.append(t('L_' + id));
+    box.append(name, el('span', { textContent: n(g.tris) }));
+  }
+  box.append(el('b', { textContent: t('triangles') }), el('b', { textContent: n(layers.reduce((a, l) => a + l.indices.length / 3, 0)) }));
+  for (const [k, v] of [['buildingsN', info.buildings], ['roofsN', info.roofs], ['treesN', info.trees], ['vehiclesN', info.vehicles]]) {
+    if (v) box.append(el('span', { textContent: t(k) }), el('span', { textContent: n(v) }));
+  }
+  box.hidden = false;
+}
+
+// ---- step 5: export ----------------------------------------------------------
+function renderExport() {
+  const fmt = (document.querySelector('input[name="fmt"]:checked') || {}).value || 'bambu';
+  $('fmtNote').textContent = t('fmtNote_' + fmt);
+  $('bambuOpts').hidden = fmt !== 'bambu';
+  $('printerBox').hidden = !$('withColors').checked;
+  const ready = !!state.model && !state.busy && !state.stale;
+  $('download').disabled = !ready;
+  $('exportHelp').hidden = ready;
+  renderFilaments();
+}
+function initExport() {
+  for (const [k, p] of Object.entries(PRINTERS)) $('printer').append(el('option', { value: k, textContent: p.name }));
+  for (const r of document.querySelectorAll('input[name="fmt"]')) r.addEventListener('change', renderExport);
+  $('withColors').addEventListener('change', renderExport);
+  $('download').addEventListener('click', () => {
+    if (!state.model) return;
+    const fmt = document.querySelector('input[name="fmt"]:checked').value;
+    const name = ($('fileName').value.trim() || 'plastico').replace(/[^\p{L}\p{N} ._-]+/gu, '-');
+    $('exportStatus').textContent = t('preparing');
+    setTimeout(() => {
+      try {
+        const i = state.model.info;
+        if (fmt === 'stl') save(writeStlZip(state.model.layers), name + '-stl.zip', 'application/zip');
+        else {
+          const { bytes } = write3mf(state.model.layers, {
+            title: name, credits: 'Map data © OpenStreetMap contributors (ODbL). Elevation: Mapzen/Tilezen terrain tiles.',
+            description: `Plastico, 1:${Math.round(i.scale)}, ${i.widthMm.toFixed(0)} x ${i.heightMm.toFixed(0)} mm`,
+          }, { flavor: fmt, filamentColors: $('withColors').checked, printer: $('printer').value });
+          save(bytes, name + '.3mf', 'model/3mf');
+        }
+        $('exportStatus').textContent = '';
+      } catch (err) { $('exportStatus').textContent = String(err.message || err); }
+    }, 30);
+  });
+}
+function save(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = el('a', { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+// ---- boot --------------------------------------------------------------------
+function init() {
+  for (const b of document.querySelectorAll('.steps button')) b.addEventListener('click', () => goto(Number(b.dataset.step)));
+  $('prev').addEventListener('click', () => goto(state.step - 1));
+  $('next').addEventListener('click', () => goto(state.step + 1));
+  $('zoomIn').addEventListener('click', () => preview && preview.zoom(0.8));
+  $('zoomOut').addEventListener('click', () => preview && preview.zoom(1.25));
+  $('fit').addEventListener('click', () => preview && preview.fit());
+  $('full').addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen(); else if ($('viewWrap').requestFullscreen) $('viewWrap').requestFullscreen();
+  });
+  if (QUERY.has('vehicles')) state.params.layers.vehicles.on = true;
+  for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
+  initArea(); initSize(); initScene(); initExport(); initLang();
+  setShape('rect');
+  goto(1);
+  initMap().then(() => { if (QUERY.get('step')) goto(Number(QUERY.get('step'))); });
+}
+init();
+window.__plastico = { state, generate, goto, get preview() { return preview; } };

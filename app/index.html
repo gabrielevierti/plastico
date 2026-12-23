@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plastico</title>
+<meta name="description" content="Plastico: mappe in rilievo da stampare in 3D, a colori. Relief maps for multicolour 3D printing.">
+<link rel="icon" href="../assets/icon.svg">
+<link rel="stylesheet" href="vendor/maplibre/maplibre-gl.css">
+<link rel="stylesheet" href="../assets/base.css">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three/three.module.js" } }</script>
+</head>
+<body class="app">
+
+<main class="stage">
+  <div id="mapWrap" class="pane">
+    <div id="map"></div>
+    <svg id="frame" aria-hidden="true"><path id="frameMask"/><path id="frameLine"/></svg>
+    <div id="frameLabel" class="tag" aria-hidden="true"></div>
+  </div>
+  <div id="viewWrap" class="pane" hidden>
+    <div id="view"></div>
+    <p id="viewEmpty" class="empty" data-i18n="empty"></p>
+    <div class="viewTools">
+      <button type="button" id="zoomOut" data-i18n-title="zoomOut">−</button>
+      <button type="button" id="zoomIn" data-i18n-title="zoomIn">+</button>
+      <button type="button" id="fit" data-i18n-title="fit"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 7V3h4M13 3h4v4M17 13v4h-4M7 17H3v-4" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="10" cy="10" r="2.2" fill="currentColor"/></svg></button>
+      <button type="button" id="full" data-i18n-title="full"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 8V3h5M12 3h5v5M17 12v5h-5M8 17H3v-5" fill="none" stroke="currentColor" stroke-width="1.8"/></svg></button>
+    </div>
+    <div id="readout" class="tag readoutTag" hidden></div>
+  </div>
+  <div id="status" class="status" role="status" hidden>
+    <span class="spin" aria-hidden="true"></span><span id="statusText"></span>
+    <button type="button" id="retry" data-i18n="retry" hidden></button>
+  </div>
+</main>
+
+<aside class="panel">
+  <header class="brand">
+    <a class="logo" href="../" data-i18n-title="home">
+      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 22 16 28 29 22 16 16Z" fill="#e9c93b"/><path d="M3 16 16 22 29 16 16 10Z" fill="#3e7a66"/><path d="M3 10 16 16 29 10 16 4Z" fill="#10201b"/></svg>
+      <span>Plastico</span>
+    </a>
+    <div class="lang" role="group" aria-label="Lingua / Language">
+      <button type="button" data-lang="it">IT</button><button type="button" data-lang="en">EN</button>
+    </div>
+  </header>
+
+  <nav class="steps" aria-label="Passi">
+    <button type="button" data-step="1"><b>1</b><span data-i18n="step1"></span></button>
+    <button type="button" data-step="2"><b>2</b><span data-i18n="step2"></span></button>
+    <button type="button" data-step="3"><b>3</b><span data-i18n="step3"></span></button>
+    <button type="button" data-step="4"><b>4</b><span data-i18n="step4"></span></button>
+    <button type="button" data-step="5"><b>5</b><span data-i18n="step5"></span></button>
+  </nav>
+
+  <section data-panel="1">
+    <h2 data-i18n="areaTitle"></h2>
+    <p class="help" data-i18n="areaHelp"></p>
+    <form id="searchForm" class="row">
+      <input id="searchInput" type="search" data-i18n-ph="search" autocomplete="off">
+      <button type="submit" data-i18n="searchBtn"></button>
+    </form>
+    <ul id="searchResults" class="results"></ul>
+    <div class="field"><span data-i18n="shape"></span>
+      <div id="shapes" class="seg" role="group">
+        <button type="button" data-shape="rect" data-i18n="shape_rect"></button>
+        <button type="button" data-shape="circle" data-i18n="shape_circle"></button>
+        <button type="button" data-shape="hex" data-i18n="shape_hex"></button>
+        <button type="button" data-shape="draw" data-i18n="shape_draw"></button>
+      </div>
+    </div>
+    <label class="field" id="ratioField"><span data-i18n="ratio"></span>
+      <select id="ratio">
+        <option value="1">1 : 1</option><option value="1.3333">4 : 3</option><option value="1.5">3 : 2</option>
+        <option value="1.7778">16 : 9</option><option value="0.75">3 : 4</option><option value="0.6667">2 : 3</option>
+      </select>
+    </label>
+    <div id="drawTools" hidden>
+      <p class="note" data-i18n="drawHelp"></p>
+      <div class="row">
+        <button type="button" id="drawClose" data-i18n="drawClose"></button>
+        <button type="button" id="drawReset" data-i18n="drawReset"></button>
+      </div>
+    </div>
+    <div class="readout"><span data-i18n="areaSize"></span><b id="areaSize">–</b></div>
+    <p id="tierMsg" class="note"></p>
+    <h3 data-i18n="examples"></h3>
+    <div id="examples" class="chips"></div>
+  </section>
+
+  <section data-panel="2" hidden>
+    <h2 data-i18n="sizeTitle"></h2>
+    <label class="field"><span data-i18n="width"></span>
+      <div class="slider"><input id="widthMm" type="range" min="60" max="256" step="2" value="180"><output id="widthOut"></output></div>
+    </label>
+    <div class="readout"><span data-i18n="depth"></span><b id="depthOut">–</b></div>
+    <div class="readout"><span data-i18n="scale"></span><b id="scaleOut">–</b></div>
+    <label class="field"><span data-i18n="base"></span>
+      <div class="slider"><input id="baseMm" type="range" min="1.6" max="6" step="0.2" value="2"><output id="baseOut"></output></div>
+    </label>
+    <label class="field"><span data-i18n="zExag"></span>
+      <div class="slider"><input id="zExag" type="range" min="0.5" max="5" step="0.1" value="1.5"><output id="zExagOut"></output></div>
+    </label>
+    <label class="field"><span data-i18n="bScale"></span>
+      <div class="slider"><input id="bScale" type="range" min="0.5" max="3" step="0.1" value="1"><output id="bScaleOut"></output></div>
+    </label>
+    <label class="check"><input id="roofShapes" type="checkbox" checked><span data-i18n="roofShapes"></span></label>
+    <label class="check"><input id="guessRoofs" type="checkbox" checked><span data-i18n="guessRoofs"></span></label>
+    <p class="note" data-i18n="sizeNote"></p>
+  </section>
+
+  <section data-panel="3" hidden>
+    <h2 data-i18n="layersTitle"></h2>
+    <p class="help" data-i18n="layersHelp"></p>
+    <div class="field"><span data-i18n="palette"></span>
+      <div id="presets" class="seg" role="group">
+        <button type="button" data-preset="four" data-i18n="pre_four"></button>
+        <button type="button" data-preset="eight" data-i18n="pre_eight"></button>
+        <button type="button" data-preset="full" data-i18n="pre_full"></button>
+      </div>
+    </div>
+    <div id="layers" class="layers"></div>
+    <div id="filaments" class="filaments"></div>
+  </section>
+
+  <section data-panel="4" hidden>
+    <h2 data-i18n="sceneTitle"></h2>
+    <p class="help" data-i18n="sceneHelp"></p>
+    <div class="field"><span data-i18n="background"></span>
+      <div id="backgrounds" class="seg" role="group">
+        <button type="button" data-bg="mat" data-i18n="bg_mat"></button>
+        <button type="button" data-bg="sky" data-i18n="bg_sky"></button>
+        <button type="button" data-bg="studio" data-i18n="bg_studio"></button>
+      </div>
+    </div>
+    <label class="field"><span data-i18n="sunAz"></span>
+      <div class="slider"><input id="sunAz" type="range" min="0" max="359" step="1" value="285"><output id="sunAzOut"></output></div>
+    </label>
+    <label class="field"><span data-i18n="sunEl"></span>
+      <div class="slider"><input id="sunEl" type="range" min="8" max="85" step="1" value="38"><output id="sunElOut"></output></div>
+    </label>
+    <label class="check"><input id="shadows" type="checkbox" checked><span data-i18n="shadows"></span></label>
+    <button type="button" id="generate"></button>
+    <div id="error" class="error" hidden><b data-i18n="errorTitle"></b><span id="errorText"></span></div>
+    <ul id="warnings" class="warnings"></ul>
+    <div id="stats" class="stats" hidden></div>
+    <details id="logBox"><summary data-i18n="log"></summary><ol id="log" class="log"></ol></details>
+  </section>
+
+  <section data-panel="5" hidden>
+    <h2 data-i18n="exportTitle"></h2>
+    <p id="exportHelp" class="help" data-i18n="exportHelp"></p>
+    <div class="field"><span data-i18n="format"></span>
+      <div id="formats" class="radios">
+        <label><input type="radio" name="fmt" value="bambu" checked><span data-i18n="fmt_bambu"></span></label>
+        <label><input type="radio" name="fmt" value="standard"><span data-i18n="fmt_standard"></span></label>
+        <label><input type="radio" name="fmt" value="stl"><span data-i18n="fmt_stl"></span></label>
+      </div>
+    </div>
+    <p id="fmtNote" class="note"></p>
+    <div id="bambuOpts">
+      <label class="check"><input id="withColors" type="checkbox"><span data-i18n="withColors"></span></label>
+      <div id="printerBox" hidden>
+        <label class="field"><span data-i18n="printer"></span><select id="printer"></select></label>
+        <p class="note" data-i18n="withColorsNote"></p>
+      </div>
+    </div>
+    <label class="field"><span data-i18n="fileName"></span><input id="fileName" type="text" value="plastico"></label>
+    <button type="button" id="download" class="primary" data-i18n="download" disabled></button>
+    <p id="exportStatus" class="note"></p>
+    <div id="filaments2" class="filaments"></div>
+    <details><summary data-i18n="credits"></summary><p class="note" data-i18n="creditsText"></p></details>
+  </section>
+
+  <footer class="nav">
+    <button type="button" id="prev" data-i18n="back"></button>
+    <button type="button" id="next" class="primary" data-i18n="next"></button>
+  </footer>
+</aside>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
