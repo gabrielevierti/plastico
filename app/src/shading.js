@@ -55,15 +55,21 @@ export class ContactShading {
     this.stage = new THREE.Scene(); this.stage.add(this.quad);
     this.eye = new THREE.Camera();
   }
-  setSize(w, h) {
-    this.main.setSize(w, h); this.ao.setSize(w, h);
-    this.look.uniforms.px.value.set(1 / w, 1 / h); this.show.uniforms.px.value.set(1 / w, 1 / h);
+  /** Size on screen, in device pixels. */
+  setSize(w, h) { this.w = w; this.h = h; this.setQuality(1, 1); }
+  /** `scene` and `ao`: how fine the picture and its contact shading are, 1 = every pixel. */
+  setQuality(scene, ao) {
+    const w = Math.max(1, Math.round(this.w * scene)), h = Math.max(1, Math.round(this.h * scene));
+    const aw = Math.max(1, Math.round(w * ao)), ah = Math.max(1, Math.round(h * ao));
+    this.main.setSize(w, h); this.ao.setSize(aw, ah);
+    this.look.uniforms.px.value.set(1 / w, 1 / h); this.show.uniforms.px.value.set(1 / aw, 1 / ah);
   }
-  render() {
+  /** `sameView`: neither camera nor model moved since the last picture, so its contact shading still holds. */
+  render(sameView = false) {
     const r = this.renderer;
     r.setRenderTarget(this.main); r.render(this.scene, this.camera);
     this.look.uniforms.radius.value = this.radius; this.show.uniforms.strength.value = this.strength;
-    this.quad.material = this.look; r.setRenderTarget(this.ao); r.render(this.stage, this.eye);
+    if (!sameView) { this.quad.material = this.look; r.setRenderTarget(this.ao); r.render(this.stage, this.eye); }
     this.quad.material = this.show; r.setRenderTarget(null); r.render(this.stage, this.eye);
   }
 }

@@ -41,12 +41,12 @@ const circle = (scene, frac = 0.5) => {
   for (let a = 0; a < 72; a++) pts.push([cx + Math.cos(a / 72 * 2 * Math.PI) * (b.e - b.w) * frac, cy + Math.sin(a / 72 * 2 * Math.PI) * (b.n - b.s) * frac]);
   return pts;
 };
-const V = { layers: { vehicles: { on: true } } };
+const V = { traffic: true, layers: { vehicles: { on: true } } };
 const cases = [
   { name: 'town, 1.5 km', scene: {}, params: { layers: { boats: { on: true } } }, expect: ['terrain', 'green', 'water', 'rivers', 'sea', 'roads', 'paths', 'rails', 'buildings', 'roofs'], lake: true, files: true, wall: true, boats: true },
   { name: 'town with waves on the water', scene: {}, params: { waves: true, layers: { boats: { on: true } } }, expect: ['water', 'sea', 'boats'], boats: true },
   { name: 'neighbourhood, 380 m, with vehicles', scene: { sizeM: 380, center: [120, 40], n: 121 }, params: { ...V, facade: 'windows' }, expect: ['terrain', 'green', 'roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles'], rim: true, windows: true },
-  { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: { layers: { ...V.layers, furniture: { on: true } }, facade: 'windows' }, expect: ['roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture'], twoRails: true, furniture: true },
+  { name: 'street corner, 190 m', scene: { sizeM: 190, center: [40, 0], n: 81 }, params: { traffic: true, layers: { ...V.layers, furniture: { on: true } }, facade: 'windows' }, expect: ['roads', 'paths', 'markings', 'rails', 'buildings', 'roofs', 'trees', 'vehicles', 'furniture'], twoRails: true, furniture: true },
   { name: 'round frame, flat base, no sea', scene: { sizeM: 900, center: [-100, 0] }, params: { layers: { terrain: { on: false }, sea: { on: false } } }, shape: circle, expect: ['terrain', 'roads', 'buildings'], round: true },
   { name: 'hillside with three terrain colours', scene: { sizeM: 900, center: [380, 420] }, params: { layers: { terrain: { colors: ['#d8d2c2', '#b9a98a', '#8c7a5e'] } } }, expect: ['terrain', 'green', 'trees'], bands: 3 },
   { name: 'stretched town, 12 km, no buildings', scene: { sizeM: 12000, n: 241, k: 8, center: [0, 40] }, params: { widthMm: 200, layers: { buildings: { on: false } } }, expect: ['terrain', 'roads', 'sea', 'urban'] },

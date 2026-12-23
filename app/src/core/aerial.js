@@ -120,3 +120,128 @@ export function vegetation(photo, mPerPx, minArea = 40, tol = 0.5) {
   }
   return { lawns: tidy(green), canopy: tidy(wood), trees, cut };
 }
+
+/** A smaller copy of the photo, by averaging, so that a pixel is at least `m` metres. */
+export function coarser(photo, mPerPx, m) {
+  const k = Math.floor(m / mPerPx + 0.01);
+  if (k < 2) return photo;
+  const nx = Math.floor(photo.nx / k), ny = Math.floor(photo.ny / k), rgb = new Uint8Array(nx * ny * 3), sx = photo.nx / nx, sy = photo.ny / ny;
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) for (let c = 0; c < 3; c++) {
+    let sum = 0;
+    for (let b = 0; b < k; b++) for (let a = 0; a < k; a++) sum += photo.rgb[3 * (Math.min(photo.ny - 1, Math.floor(j * sy) + b) * photo.nx + Math.min(photo.nx - 1, Math.floor(i * sx) + a)) + c];
+    rgb[3 * (j * nx + i) + c] = sum / (k * k);
+  }
+  return { nx, ny, rgb };
+}
+
+/**
+ * The photo is taken slightly from the side, so tall roofs sit away from their footprint.
+ * Finds that shift, in pixels per metre of height: the one that makes the inside of the
+ * shifted footprints most even. buildings: [{ring (px), h (m)}].
+ */
+export function leanOf(photo, buildings, mPerPx) {
+  const tall = buildings.filter((b) => b.h >= 7 && b.ring.length > 2).sort((a, b) => b.h - a.h).slice(0, 70).map((b) => {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const p of b.ring) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+    const pts = [], rim = [], e = 3 / mPerPx, wx = x1 - x0 + 2 * e, wy = y1 - y0 + 2 * e;
+    for (let j = 0; j < 16; j++) for (let i = 0; i < 16; i++) {
+      const x = x0 - e + (i + 0.5) / 16 * wx, y = y0 - e + (j + 0.5) / 16 * wy; let on = false;
+      for (let q = 0, w = b.ring.length - 1; q < b.ring.length; w = q++) { const A = b.ring[q], B = b.ring[w]; if ((A[1] > y) !== (B[1] > y) && x < (B[0] - A[0]) * (y - A[1]) / (B[1] - A[1]) + A[0]) on = !on; }
+      (on ? pts : rim).push([x, y]);
+    }
+    return { h: b.h, pts, rim, inside: x0 >= 0 && y0 >= 0 && x1 < photo.nx && y1 < photo.ny };
+  }).filter((b) => b.inside && b.pts.length > 20);
+  if (tall.length < 2) return [0, 0];
+  const score = (vx, vy) => {
+    let sum = 0;
+    for (const b of tall) {
+      const c = [[], [], []];
+      for (const p of b.pts) {
+        const x = Math.round(p[0] + vx * b.h), y = Math.round(p[1] + vy * b.h);
+        if (x < 0 || y < 0 || x >= photo.nx || y >= photo.ny) continue;
+        const o = 3 * (y * photo.nx + x); for (let k = 0; k < 3; k++) c[k].push(photo.rgb[o + k]);
+      }
+      if (c[0].length < b.pts.length * 0.7) continue;
+      const mid = c.map((v) => v.slice().sort((a, q) => a - q)[v.length >> 1]);
+      let near = 0; for (let i = 0; i < c[0].length; i++) if (Math.abs(c[0][i] - mid[0]) + Math.abs(c[1][i] - mid[1]) + Math.abs(c[2][i] - mid[2]) < 75) near++;
+      // the roof ends where the footprint ends: what lies just outside should look different
+      let out = 0; for (const p of b.rim) { const o = 3 * (Math.min(photo.ny - 1, Math.max(0, Math.round(p[1] + vy * b.h))) * photo.nx + Math.min(photo.nx - 1, Math.max(0, Math.round(p[0] + vx * b.h)))); if (Math.abs(photo.rgb[o] - mid[0]) + Math.abs(photo.rgb[o + 1] - mid[1]) + Math.abs(photo.rgb[o + 2] - mid[2]) < 75) out++; }
+      // an even patch of lawn or of deep shade is not a roof
+      sum += (near / c[0].length - 0.6 * out / Math.max(1, b.rim.length)) * (greenness(...mid) > 0.045 || luma(...mid) < 45 ? 0.3 : 1);
+    }
+    return sum / tall.length - 0.05 * Math.hypot(vx, vy) * mPerPx;
+  };
+  let best = [0, 0], top = score(0, 0) + 0.02;
+  const seek = (cx, cy, reach, step) => { for (let a = -reach; a <= reach + 1e-9; a += step) for (let b = -reach; b <= reach + 1e-9; b += step) { const q = score((cx + a) / mPerPx, (cy + b) / mPerPx); if (q > top) { top = q; best = [cx + a, cy + b]; } } };
+  seek(0, 0, 0.6, 0.1); seek(best[0], best[1], 0.075, 0.025);
+  return [best[0] / mPerPx, best[1] / mPerPx];
+}
+
+/**
+ * Cars, where the photo shows them. `where` is a mask (0 = do not look), `along(x, y)` the direction of
+ * the nearest street in radians. Each candidate is a car-sized box that stands out from the paving
+ * around it on all sides. Returns [{p, ang, color, score}] in pixels. Needs pixels of 0.4 m or less.
+ */
+export function findCars(photo, mPerPx, where, along) {
+  const { nx, ny, rgb } = photo, n = nx * ny, m = 1 / mPerPx;
+  if (mPerPx > 0.42) return [];
+  const lum = new Float32Array(n), ca = new Float32Array(n), cb = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const r = rgb[3 * i], g = rgb[3 * i + 1], b = rgb[3 * i + 2]; lum[i] = luma(r, g, b); ca[i] = r - g; cb[i] = b - g; }
+  // the paving, looked at every 4 m: the usual tone among the street pixels around
+  const cell = Math.max(4, Math.round(4 * m)), gx = Math.ceil(nx / cell), gy = Math.ceil(ny / cell), base = new Float32Array(gx * gy * 3).fill(NaN);
+  for (let j = 0; j < gy; j++) for (let i = 0; i < gx; i++) {
+    const L = [], A = [], B = [], R = Math.round(6 * m), st = Math.max(1, Math.round(0.5 * m));
+    for (let y = Math.max(0, j * cell + (cell >> 1) - R); y < Math.min(ny, j * cell + (cell >> 1) + R); y += st) for (let x = Math.max(0, i * cell + (cell >> 1) - R); x < Math.min(nx, i * cell + (cell >> 1) + R); x += st) {
+      const q = y * nx + x; if (where[q] && greenness(rgb[3 * q], rgb[3 * q + 1], rgb[3 * q + 2]) < 0.06) { L.push(lum[q]); A.push(ca[q]); B.push(cb[q]); }
+    }
+    if (L.length < 30) continue;
+    const mid = (v) => v.sort((a, b) => a - b)[v.length >> 1], o = 3 * (j * gx + i);
+    base[o] = mid(L); base[o + 1] = mid(A); base[o + 2] = mid(B);
+  }
+  const dev = new Float32Array(n);
+  for (let y = 0; y < ny; y++) for (let x = 0; x < nx; x++) {
+    const o = 3 * (Math.floor(y / cell) * gx + Math.floor(x / cell)), q = y * nx + x;
+    if (!(base[o] >= 0) || (greenness(rgb[3 * q], rgb[3 * q + 1], rgb[3 * q + 2]) > 0.07 && rgb[3 * q + 1] > rgb[3 * q])) continue;      // leaves and grass are no cars
+    const d = lum[q] - base[o], tone = d > 0 ? d / 60 : -d / Math.max(18, base[o] * 0.55);
+    dev[q] = Math.min(1, Math.max(tone, (Math.abs(ca[q] - base[o + 1]) + Math.abs(cb[q] - base[o + 2])) / 55));
+  }
+  const at = (x, y) => { const i = Math.round(x), j = Math.round(y); return i < 0 || j < 0 || i >= nx || j >= ny ? 0 : dev[j * nx + i]; };
+  const inBox = [], sides = [[], [], [], []];
+  for (let a = -4; a <= 4; a++) for (let b = -1.5; b <= 1.5; b++) inBox.push([a / 4 * 1.95 * m, b / 1.5 * 0.68 * m]);
+  for (let a = -4; a <= 4; a++) { sides[0].push([a / 4 * 1.8 * m, 1.3 * m]); sides[1].push([a / 4 * 1.8 * m, -1.3 * m]); }
+  for (let b = -1; b <= 1; b++) { sides[2].push([2.75 * m, b * 0.55 * m]); sides[3].push([-2.75 * m, b * 0.55 * m]); }
+  const mean = (list, x, y, c, s) => { let t = 0; for (const [u, v] of list) t += at(x + c * u - s * v, y + s * u + c * v); return t / list.length; };
+  const found = [], step = Math.max(1, Math.round(0.35 * m));
+  for (let y = step; y < ny; y += step) for (let x = step; x < nx; x += step) {
+    if (!where[y * nx + x]) continue;
+    const dir = along(x, y); let top = null;
+    for (const t of [0, Math.PI / 2, Math.PI / 4, -Math.PI / 4, 0.14, -0.14]) {
+      const c = Math.cos(dir + t), s = Math.sin(dir + t), body = mean(inBox, x, y, c, s);
+      if (body < 0.42) continue;
+      const e = sides.map((l) => mean(l, x, y, c, s)).sort((a, b) => b - a);
+      // one side may touch its neighbour or a kerb; the others must be paving
+      const score = body - 0.25 * e[0] - 0.3 * e[1] - 0.25 * e[2] - 0.1 * e[3] - (Math.abs(t) > 0.5 && Math.abs(t) < 1 ? 0.04 : 0);
+      if (e[1] < 0.55 && score > 0.3 && (!top || score > top.score)) top = { p: [x, y], ang: dir + t, score };
+    }
+    if (!top) continue;
+    // a car stands on paving: enough of what lies within a few metres must be just that, not shade or leaves
+    let clear = 0, dim = 0;
+    for (let k = 0; k < 24; k++) { const r = (2.2 + 1.5 * (k % 3) / 2) * m, i = Math.round(x + r * Math.cos(k * 0.2618)), j = Math.round(y + r * Math.sin(k * 0.2618)); if (i < 0 || j < 0 || i >= nx || j >= ny) continue; const q = j * nx + i, leaf = greenness(rgb[3 * q], rgb[3 * q + 1], rgb[3 * q + 2]) > 0.05; if (leaf || lum[q] < 26) dim++; else if (dev[q] < 0.35) clear++; }
+    if (clear < 5 || dim > 13) continue;
+    found.push(top);
+  }
+  found.sort((a, b) => b.score - a.score);
+  const kept = [];
+  for (const f of found) {
+    const clash = kept.some((k) => { const dx = f.p[0] - k.p[0], dy = f.p[1] - k.p[1], c = Math.cos(k.ang), s = Math.sin(k.ang), same = Math.abs(Math.cos(f.ang - k.ang)) > 0.8; return Math.abs(c * dx + s * dy) < (same ? 4.3 : 3.2) * m && Math.abs(c * dy - s * dx) < (same ? 2.0 : 3.2) * m; });
+    if (!clash) kept.push(f);
+  }
+  for (const f of kept) {
+    const c = Math.cos(f.ang), s = Math.sin(f.ang), px = [];
+    for (const [u, v] of inBox) { const q = Math.min(ny - 1, Math.max(0, Math.round(f.p[1] + s * u + c * v))) * nx + Math.min(nx - 1, Math.max(0, Math.round(f.p[0] + c * u - s * v))); px.push([lum[q], rgb[3 * q], rgb[3 * q + 1], rgb[3 * q + 2]]); }
+    // the paint is the brighter part; glass and shade are the darker one
+    px.sort((a, b) => a[0] - b[0]); const p = px[Math.floor(px.length * 0.7)];
+    f.color = '#' + p.slice(1).map((v) => v.toString(16).padStart(2, '0')).join('');
+  }
+  return kept;
+}

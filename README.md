@@ -62,7 +62,7 @@ I server pubblici di Overpass sono gratuiti e spesso occupati, quindi l'app li i
 
 ### La foto aerea (`app/src/core/aerial.js`)
 
-Fino a 5 km di lato l'app legge Esri World Imagery nel browser e ne ricava tre cose: colore di ogni tetto, tegole sì o no, prati e alberi. I termini di Esri consentono di tracciare elementi vettoriali dall'immagine e chiedono l'attribuzione; la foto non viene salvata, mostrata né esportata. Prima di un uso commerciale o molto trafficato conviene rileggere quei termini. L'indirizzo è in un solo punto (`AERIAL` in `data.js`), così si può sostituire, e l'opzione si spegne dal passo 2.
+Fino a 5 km di lato l'app legge Esri World Imagery nel browser e ne ricava quattro cose: colore di ogni tetto, tegole sì o no, prati e alberi, auto. La foto è ripresa un po' di lato, quindi i tetti alti vi appaiono spostati: `leanOf` stima lo spostamento per metro di altezza e lo corregge. I termini di Esri consentono di tracciare elementi vettoriali dall'immagine e chiedono l'attribuzione; la foto non viene salvata, mostrata né esportata. Prima di un uso commerciale o molto trafficato conviene rileggere quei termini. L'indirizzo è in un solo punto (`AERIAL` in `data.js`), così si può sostituire, e l'opzione si spegne dal passo 2.
 
 ### Geometria (`app/src/core/build.js`)
 
@@ -84,7 +84,9 @@ Ogni colore è un solido chiuso calcolato con [Manifold](https://github.com/elal
 | Alberi e prati | Dalla foto aerea e dalla mappa. Il tronco è un pezzo a sé, bruno. |
 | Laghi, fiumi, mare | Laghi in piano alla quota bassa della sponda, oppure con un'onda leggera in stampa. Il terreno sotto l'acqua viene livellato, quindi pontili e moli restano bassi sull'acqua. Fontane con vasca e bordo. Fiumi incassati. Mare dalla linea di costa. |
 | Arredo urbano | Da 1:1100 e per zone fino a 1,6 km: lampioni, paletti, semafori, cartelli, fermate e ingressi della metro con la scala che scende. Solo dove OpenStreetMap li riporta; spento all'inizio, perché un palo stampabile è più grosso di quello vero. |
-| Veicoli | Auto, autobus e tram **inventati**, su strade, parcheggi e binari veri. Da 1:2200 in su, spenti all'inizio. |
+| Sosta e corsie | `streets.js` ricava la strada com'è usata: larghezza dell'asfalto dalla foto, tipo di sosta per ogni lato (in linea, a spina, a pettine) dalle auto viste o dai tag `parking:*`, stalli disegnati. Le corsie restano sempre libere. |
+| Auto | Quelle visibili nella foto aerea, col loro colore: ognuna entra nello stallo libero più vicino o, se è in marcia, al centro della sua corsia; le altre si scartano. Servono pixel da 40 cm: zone fino a circa 800 m, scala da 1:2200 in su. Mancano quelle sotto gli alberi o in ombra. Una casella riempie i posti vuoti e aggiunge traffico, **inventati**. |
+| Recinzioni | Recinzioni con i paletti, muretti, siepi e cancelli, dove OpenStreetMap li riporta (`barrier=*`), da 1:2500 in su. |
 | Barche | **Inventate**: ormeggiate ai pontili e al largo. Da 1:10000 in su, spente all'inizio. Le posizioni reali (AIS) richiedono servizi a pagamento o con chiave. |
 
 **Filamento o resina.** Con la stampante a filamento niente scende sotto il millimetro. Con la resina le misure minime si dimezzano (0,4 mm per le sagome, 0,2 mm per le linee) e ogni dettaglio compare a una scala due volte più piccola.
@@ -124,7 +126,7 @@ Sette scene, dalla città intera all'angolo di strada: ogni pezzo è un solido c
 
 - Altimetria a circa 30 m, con quote al metro: da vicino viene ammorbidita per non stampare terrazze, quindi muretti e scarpate veri non ci sono.
 - I colori dei muri sono quelli di OpenStreetMap dove ci sono (`building:colour`, `building:material`); altrove sono tinte verosimili, e vengono ricondotti ai filamenti scelti.
-- La foto può essere di qualche anno fa e i tetti alti vi appaiono spostati: qualche edificio può prendere il colore sbagliato.
+- La foto può essere di qualche anno fa: edifici, alberi e auto sono quelli di quel giorno. Le auto riconosciute per sbaglio sono possibili, per esempio su strisce non segnate sulla mappa.
 - Con l'opzione «Finestre» le finestre seguono una griglia regolare: non sono quelle vere dell'edificio. Oltre 26.000 aperture il resto degli edifici resta senza.
 - Se i server della mappa non rispondono dopo tre tentativi il modello ha solo il terreno, con un avviso e un pulsante per riprovare.
 - I ponti seguono il terreno. Le gallerie sono escluse.

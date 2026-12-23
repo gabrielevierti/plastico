@@ -7,7 +7,10 @@ import { RoomEnvironment } from '../vendor/three/RoomEnvironment.js';
 import { ContactShading } from './shading.js';
 
 const WATER = new Set(['water', 'rivers', 'sea']);
-const MAT = { base: '#33483f', fine: 'rgba(255,255,255,0.05)', bold: 'rgba(226,214,160,0.2)', fog: '#2b3d36' };
+const BACKDROPS = {
+  light: { base: '#e3e7df', fine: 'rgba(23,53,45,0.045)', bold: 'rgba(23,53,45,0.085)', fog: '#e9ece6' },      // a drawing table
+  mat: { base: '#33483f', fine: 'rgba(255,255,255,0.05)', bold: 'rgba(226,214,160,0.2)', fog: '#2b3d36' },      // a cutting mat
+};
 
 function canvasTexture(size, draw, repeat = true) {
   const c = document.createElement('canvas');
@@ -18,7 +21,7 @@ function canvasTexture(size, draw, repeat = true) {
   t.colorSpace = THREE.SRGBColorSpace;
   return t;
 }
-function matTexture() {
+function matTexture(MAT) {
   return canvasTexture(1024, (g, n) => {
     g.fillStyle = MAT.base; g.fillRect(0, 0, n, n);
     const cell = n / 5;                               // one tile is 50 mm, one cell 10 mm
@@ -95,12 +98,13 @@ export class Preview {
     r.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     r.shadowMap.enabled = true;
     r.shadowMap.type = THREE.PCFSoftShadowMap;
+    r.shadowMap.autoUpdate = false;                  // the sun's shadow is redrawn only when sun or model change
     r.toneMapping = THREE.NeutralToneMapping;
     container.appendChild(r.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(MAT.fog);
-    this.scene.fog = new THREE.Fog(MAT.fog, 1000, 2600);
+    this.scene.background = new THREE.Color(BACKDROPS.mat.fog);
+    this.scene.fog = new THREE.Fog(BACKDROPS.mat.fog, 1000, 2600);
     const pmrem = new THREE.PMREMGenerator(r);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     this.scene.environmentIntensity = 0.42;
@@ -110,7 +114,7 @@ export class Preview {
     this.controls = new OrbitControls(this.camera, r.domElement);
     this.controls.maxPolarAngle = Math.PI / 2 - 0.03;
     this.controls.enabled = opts.interactive !== false;
-    this.controls.addEventListener('change', () => this.render());
+    this.controls.addEventListener('change', () => this.turn());
 
     this.sun = new THREE.DirectionalLight(0xfff4e6, 2.3);
     this.sun.castShadow = true;
@@ -120,7 +124,7 @@ export class Preview {
     this.scene.add(this.sun, this.sun.target);
     this.scene.add(new THREE.HemisphereLight(0xdfe9f2, 0xa9a598, 1.0));
 
-    this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, map: matTexture() }));
+    this.ground = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, map: matTexture(BACKDROPS.mat) }));
     this.ground.material.map.anisotropy = r.capabilities.getMaxAnisotropy();
     this.ground.receiveShadow = true;
     this.ground.position.z = -0.02;
@@ -139,6 +143,7 @@ export class Preview {
     this.size = 200; this.top = 10; this.mmPerM = 0.1;
     this.light = { az: 285, el: 38 };
     this.explodeBy = 0;
+    this.setBackdrop(opts.backdrop || 'mat');
     try { this.shading = new ContactShading(r, this.scene, this.camera); } catch { this.shading = null; }
     this.updateLight();
     this.fit();
@@ -157,7 +162,38 @@ export class Preview {
     this.render();
   }
 
-  render() { if (this.shading) this.shading.render(); else this.renderer.render(this.scene, this.camera); }
+  render(sameView = false) { if (this.shading) this.shading.render(sameView); else this.renderer.render(this.scene, this.camera); }
+
+  /** The view is moving: one picture per screen refresh at most, a lighter one, and a full one when it stops. */
+  turn() {
+    if (this.quiet) return;
+    clearTimeout(this.settling);
+    this.settling = setTimeout(() => this.settle(), 160);
+    if (this.queued) return;
+    this.queued = requestAnimationFrame((now) => { this.queued = 0; this.renderMoving(now); });
+  }
+
+  renderMoving(now) {
+    if (!this.shading) { this.render(); return; }
+    // how fine the moving picture is follows what this computer manages: slow frames lower it, for good
+    const LEVELS = [1, 0.75, 0.55, 0.4], gap = now - (this.lastTurn || 0);
+    this.lastTurn = now;
+    if (this.level === undefined) this.level = this.renderer.getPixelRatio() > 1.5 ? 1 : 0;
+    if (this.turning && gap < 400) {
+      this.pace = this.pace === undefined ? gap : this.pace * 0.8 + gap * 0.2;
+      if (++this.paced > 8 && this.pace > 24 && this.level < LEVELS.length - 1) { this.level++; this.turning = false; }
+    }
+    if (!this.turning) { this.turning = true; this.pace = undefined; this.paced = 0; this.shading.setQuality(LEVELS[this.level], 0.5); }
+    this.render();
+  }
+
+  settle() {
+    clearTimeout(this.settling);
+    if (this.queued) { cancelAnimationFrame(this.queued); this.queued = 0; }
+    this.turning = false;
+    if (this.shading) this.shading.setQuality(1, 1);
+    this.render();
+  }
 
   /** Lets the water drift, a few frames a second, only while it is on screen and someone may be looking. */
   flow() {
@@ -167,12 +203,10 @@ export class Preview {
     let last = 0;
     const tick = (now) => {
       requestAnimationFrame(tick);
-      if (now - last < 45 || document.hidden || !this.wet || !this.textured || !this.el.clientWidth || this.el.classList.contains('covered')) return;
+      if (now - last < 45 || this.turning || document.hidden || !this.wet || !this.textured || !this.el.clientWidth || this.el.classList.contains('covered')) return;
       this.clock.value += Math.min(0.1, (now - last) / 1000);
       last = now;
-      this.renderer.shadowMap.autoUpdate = false;     // nothing that casts a shadow has moved
-      this.render();
-      this.renderer.shadowMap.autoUpdate = true;
+      this.render(true);
     };
     requestAnimationFrame(tick);
   }
@@ -188,7 +222,7 @@ export class Preview {
         p.applyAxisAngle(new THREE.Vector3(0, 0, 1), degPerSecond * dt * Math.PI / 180);
         this.camera.position.copy(t).add(p);
         this.camera.lookAt(t);
-        this.render();
+        this.renderMoving(now);
       }
       this.raf = requestAnimationFrame(tick);
     };
@@ -198,7 +232,7 @@ export class Preview {
   /** Tells the caller what is under the pointer: the layer and the point, in model millimetres. */
   watchPointer(onHover) {
     const ray = new THREE.Raycaster(), v = new THREE.Vector2();
-    let queued = null, down = false;
+    let queued = null, down = false, wait = 0;
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', () => { down = true; onHover(null); });
     window.addEventListener('pointerup', () => { down = false; });
@@ -206,15 +240,16 @@ export class Preview {
     dom.addEventListener('pointermove', (e) => {
       if (down) return;
       queued = e;
-      requestAnimationFrame(() => {
-        if (!queued) return;
+      clearTimeout(wait);                              // searching a million triangles: only once the pointer rests
+      wait = setTimeout(() => {
+        if (!queued || down || this.turning) return;
         const ev = queued; queued = null;
         const b = dom.getBoundingClientRect();
         v.set((ev.clientX - b.left) / b.width * 2 - 1, -((ev.clientY - b.top) / b.height) * 2 + 1);
         ray.setFromCamera(v, this.camera);
         const hit = ray.intersectObjects(this.group.children, false)[0];
         onHover(hit ? { id: hit.object.userData.id, x: hit.point.x, y: hit.point.y, clientX: ev.clientX, clientY: ev.clientY } : null);
-      });
+      }, 70);
     });
   }
 
@@ -364,8 +399,17 @@ export class Preview {
     this.render();
   }
 
+  /** What the model stands on: 'light' or 'mat'. */
+  setBackdrop(name) {
+    const look = BACKDROPS[name] || BACKDROPS.mat, old = this.ground.material.map, map = matTexture(look);
+    map.repeat.copy(old.repeat); map.anisotropy = old.anisotropy; old.dispose();
+    this.ground.material.map = map;
+    this.scene.background.set(look.fog); this.scene.fog.color.set(look.fog);
+    if (this.shading) this.render();
+  }
+
   setLight(az, el) { this.light = { az, el }; this.updateLight(); }
-  setShadows(on) { this.sun.castShadow = on; this.render(); }
+  setShadows(on) { this.sun.castShadow = on; this.renderer.shadowMap.needsUpdate = true; this.render(); }
 
   updateLight() {
     const { az, el } = this.light;
@@ -378,6 +422,7 @@ export class Preview {
     c.left = -r; c.right = r; c.top = r; c.bottom = -r; c.near = d * 0.2; c.far = d * 2;
     c.updateProjectionMatrix();
     this.sun.shadow.normalBias = this.size / 450;
+    this.renderer.shadowMap.needsUpdate = true;
     this.scene.fog.near = this.size * 5; this.scene.fog.far = this.size * 13;
     this.render();
   }
@@ -387,6 +432,7 @@ export class Preview {
     this.explodeBy = amount;
     for (const m of this.group.children) m.position.z = m.userData.order * amount;
     this.group.position.z = -(this.group.children.length - 1) * amount * 0.42;
+    this.renderer.shadowMap.needsUpdate = true;
     this.render();
   }
 
@@ -399,14 +445,20 @@ export class Preview {
     this.camera.near = this.size / 100; this.camera.far = this.size * 80;
     this.camera.updateProjectionMatrix();
     this.controls.minDistance = this.size * 0.12; this.controls.maxDistance = this.size * 6;
-    this.controls.update();
-    this.render();
+    this.jump();
   }
 
   zoom(f) {
     const t = this.controls.target;
     this.camera.position.sub(t).multiplyScalar(f).add(t);
+    this.jump();
+  }
+
+  /** The camera was placed, not dragged: straight to the full picture. */
+  jump() {
+    this.quiet = true;
     this.controls.update();
-    this.render();
+    this.quiet = false;
+    this.settle();
   }
 }

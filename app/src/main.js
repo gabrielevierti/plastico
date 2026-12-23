@@ -13,14 +13,14 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const svgEl = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(attrs)) e.setAttribute(k, attrs[k]); return e; };
 const QUERY = new URLSearchParams(location.search);
 const BED = 256;
-const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'furniture', 'vehicles', 'boats'];
-const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'markings', 'furniture', 'boats']);
-const NEEDS = { trees: ['trees', 0.2], markings: ['markings', 0.33], vehicles: ['vehicles', 0.45], furniture: ['furniture', 0.42], boats: ['boats', 0.1] };
+const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'vehicles', 'furniture', 'boats'];
+const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'barriers', 'markings', 'furniture', 'boats']);
+const NEEDS = { trees: ['trees', 0.2], markings: ['markings', 0.33], vehicles: ['vehicles', 0.45], barriers: ['barriers', 0.4], furniture: ['furniture', 0.9], boats: ['boats', 0.1] };
 const REASSIGN = new Set(['buildings', 'roofs', 'vehicles']);   // a colour change moves features between parts
-const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles', 'furniture', 'boats']);
+const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles', 'barriers', 'furniture', 'boats']);
 const SPARE = {
   terrain: ['#b9a98a', '#8c7a5e', '#6e6253'], buildings: ['#c9705a', '#f0efe9', '#b9b6ae', '#d9ab72'], roofs: ['#6f7378', '#7fa596', '#b5553a'],
-  green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'], rails: ['#8a7b68'],
+  green: ['#5f8f5a', '#9dbf86'], trees: ['#3f6b45', '#4f7f4a'], vehicles: ['#b33a2e', '#e5b83b', '#3d5f8f'], rails: ['#8a7b68'], barriers: ['#8a7b68', '#4e6446'],
 };
 // Ready-made palettes sized for the filaments you actually have.
 const GROUND = '#ddd8cb', DARK = '#6f7070', BLUE = '#7b9cac', LEAF = '#83966f', WHITE = '#ece9e1', SAND = '#dfd8ca', CLAY = '#99614c', MONO = '#e6e2d9';
@@ -30,18 +30,51 @@ const RAISE_MONO = { ...RAISE, urban: 0.4, green: 0.6, rivers: -0.7, roads: -0.4
 const PRESETS = {
   one: () => Object.fromEntries(LAYER_ORDER.map((id) => [id, [MONO]])),
   four: (wet) => ({ terrain: [GROUND], urban: [WHITE], paths: [GROUND], roads: [GROUND], markings: [WHITE], rails: [WHITE], buildings: [WHITE], roofs: [CLAY, WHITE],
-    green: [LEAF], trees: [LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [WHITE], furniture: [DARK], boats: [WHITE] }),
+    green: [LEAF], trees: [LEAF], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [WHITE], barriers: [WHITE, WHITE, LEAF], furniture: [DARK], boats: [WHITE] }),
   eight: () => ({ terrain: [GROUND], urban: [SAND], paths: ['#b5b3ac'], roads: [DARK], markings: [SAND], rails: ['#b5b3ac'], buildings: [SAND], roofs: [CLAY, '#b5b3ac'],
-    green: ['#9ca685'], trees: ['#5f7752'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [SAND, DARK], furniture: [DARK], boats: [SAND, CLAY] }),
+    green: ['#9ca685'], trees: ['#5f7752'], water: [BLUE], rivers: [BLUE], sea: [BLUE], vehicles: [SAND, DARK], barriers: [DARK, SAND, '#5f7752'], furniture: [DARK], boats: [SAND, CLAY] }),
   full: () => Object.fromEntries(Object.entries(DEFAULTS.layers).map(([id, L]) => [id, L.colors.slice()])),
 };
+// Four starting points: colours first, then the few settings that make the difference.
+const NEUTRAL = { ...PRESETS.full(), terrain: ['#ddd8cb'], urban: ['#cdc5b8'], green: ['#9ca685', '#788a67'], water: ['#86a5b3'], rivers: ['#7b9cac'], sea: ['#6f92a5'], roads: ['#83837f'], paths: ['#c9c4b9'],
+  buildings: ['#e8e3d8', '#d9d1c2', '#cbc6bc'], roofs: ['#99614c', '#b5b3ac', '#dedbd3', '#77787a'], trees: ['#657a58', '#4e6446', '#6b5744'] };
+const CARD = '#f1efe9', FELT = '#dcdad3', LEAD = '#a9aaa7';
+const LOOKS = {
+  plastico: { colors: () => PRESETS.full(), facade: 'floors', off: [], dots: ['#e0c9a4', '#a9644a', '#6c777b', '#86a06f', '#7fadbf'] },
+  real: { colors: () => NEUTRAL, facade: 'floors', off: [], dots: ['#d9d1c2', '#99614c', '#83837f', '#788a67', '#86a5b3'] },
+  studio: { colors: () => ({ terrain: [FELT], urban: [CARD], green: ['#cdd0c4'], water: ['#bcc6c9'], rivers: ['#bcc6c9'], sea: ['#bcc6c9'], roads: [LEAD], paths: [CARD], markings: [CARD], rails: [LEAD], buildings: [CARD], roofs: [CARD], trees: ['#b9bfae'],
+    barriers: [LEAD], vehicles: [CARD, LEAD], furniture: [LEAD], boats: [CARD, LEAD] }), facade: 'plain', off: ['vehicles'], dots: [CARD, FELT, LEAD, '#b9bfae', '#bcc6c9'] },
+  land: { colors: () => ({ ...PRESETS.full(), terrain: ['#e3dccb', '#c9b790', '#a89470', '#efece4'] }), facade: 'plain', off: ['vehicles', 'barriers'], zExag: 2.2, dots: ['#e3dccb', '#c9b790', '#a89470', '#86a06f', '#7fadbf'] },
+};
+function applyLook(name) {
+  const look = LOOKS[name], set = look.colors();
+  state.mono = false; state.preset = name === 'plastico' ? 'full' : ''; state.look = name;
+  for (const [id, L] of Object.entries(state.params.layers)) {
+    if (set[id]) L.colors = set[id].slice();
+    if (id !== 'boats' && id !== 'furniture') L.on = !look.off.includes(id);
+    if (L.raise !== undefined) L.raise = RAISE[id];
+  }
+  state.params.facade = look.facade;
+  $('zExag').value = look.zExag || 1.5;
+  updateSize(); renderLooks(); renderLayers(); markStale();
+}
+function renderLooks() {
+  $('looks').replaceChildren(...Object.entries(LOOKS).map(([id, look]) => {
+    const dots = el('span', { className: 'dots' }, ...look.dots.map((c) => { const i = el('i'); i.style.background = c; return i; }));
+    const b = el('button', { type: 'button' }, el('b', { textContent: t('look_' + id) }), el('small', { textContent: t('look_' + id + '_t') }), dots);
+    b.setAttribute('aria-pressed', String(state.look === id));
+    b.addEventListener('click', () => applyLook(id));
+    return b;
+  }));
+}
 function applyPreset(name) {
+  state.look = name === 'full' ? 'plastico' : ''; renderLooks();
   const wet = !!state.model && state.model.layers.some((l) => ['water', 'rivers', 'sea'].includes(l.id));
   const set = PRESETS[name](wet);
   state.mono = name === 'one';
   for (const [id, colors] of Object.entries(set)) {
     const L = state.params.layers[id];
-    if (colors) { L.colors = colors.slice(); if (id !== 'vehicles' && id !== 'boats') L.on = true; } else L.on = false;
+    if (colors) { L.colors = colors.slice(); if (id !== 'vehicles' && id !== 'boats' && id !== 'furniture') L.on = true; } else L.on = false;
     if (L.raise !== undefined) L.raise = (state.mono ? RAISE_MONO : RAISE)[id];
   }
   state.preset = name; state.presetWet = wet;
@@ -63,8 +96,8 @@ const state = {
   shapeKind: 'rect', draw: [], drawClosed: false, stencil: null,
   bbox: null, shape: null, tier: 'city', geo: null,
   model: null, modelKey: '', stale: true, busy: false, queued: false, failed: false, noOsm: false, progress: 0,
-  scene: { az: 285, el: 38, shadows: true, textures: true },
-  preset: 'full', mono: false,
+  scene: { az: 285, el: 38, shadows: true, textures: true, backdrop: 'light' },
+  preset: 'full', look: 'plastico', mono: false,
 };
 const cache = { osm: new Map(), dem: new Map() };
 let map = null, preview = null, timer = 0;
@@ -97,12 +130,13 @@ function goto(step) {
     if (Number(b.dataset.step) === state.step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current');
   }
   for (const s of document.querySelectorAll('[data-panel]')) s.hidden = Number(s.dataset.panel) !== state.step;
+  document.body.dataset.step = state.step;
   $('mapWrap').hidden = state.step !== 1;
   $('viewWrap').hidden = state.step === 1;
   renderNav();
   if (state.step === 1) { if (map) map.resize(); layoutFrame(); }
   else {
-    ensurePreview(); updateSize(); renderLayers(); renderExport();
+    ensurePreview(); updateSize(); renderLooks(); renderLayers(); renderExport();
     if (!state.model || state.stale) schedule(40);
   }
   renderStatus();
@@ -486,7 +520,7 @@ function updateSize() {
   $('nozzleField').hidden = state.params.printer !== 'fdm';
   const D = state.params.detail;
   $('detailOut').textContent = t('detail_' + (D < 0 ? 'm' + -D : D));
-  const lodD = lodNow(), seen = state.tier === 'city' ? ['kerbs', 'trees', 'roofDetails', 'markings', 'furniture', 'vehicles'].filter((k) => lodD[k] && (state.params.layers[{ kerbs: 'paths', roofDetails: 'roofs' }[k] || k] || { on: true }).on) : [];
+  const lodD = lodNow(), seen = state.tier === 'city' ? ['kerbs', 'trees', 'roofDetails', 'markings', 'barriers', 'furniture', 'vehicles'].filter((k) => lodD[k] && (state.params.layers[{ kerbs: 'paths', roofDetails: 'roofs' }[k] || k] || { on: true }).on) : [];
   $('detailNote').textContent = seen.length ? t('detailOn', { list: seen.map((k) => t('lod_' + k)).join(', ') }) : t('detailNone');
   for (const b of document.querySelectorAll('#waterTop button')) b.setAttribute('aria-pressed', String((b.dataset.water === 'waves') === state.params.waves));
   renderAdvice();
@@ -520,7 +554,7 @@ function initSize() {
   $('detail').addEventListener('input', () => { state.params.detail = Number($('detail').value); updateSize(); renderLayers(); markStale(); });
   for (const b of document.querySelectorAll('#waterTop button')) b.addEventListener('click', () => { state.params.waves = b.dataset.water === 'waves'; updateSize(); markStale(); });
   $('refreshOsm').addEventListener('click', () => { if (state.bbox) forgetOsm(state.bbox); cache.osm.clear(); generate(); });
-  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs', 'roofDetails', 'photo']) {
+  for (const id of ['widthMm', 'baseMm', 'zExag', 'bScale', 'roofShapes', 'guessRoofs', 'roofDetails', 'photo', 'traffic']) {
     $(id).addEventListener('input', () => { updateSize(); renderLayers(); markStale(); });
   }
 }
@@ -534,6 +568,7 @@ function collectParams() {
   p.guessRoofs = $('guessRoofs').checked;
   p.roofDetails = $('roofDetails').checked;
   p.photo = $('photo').checked;
+  p.traffic = $('traffic').checked;
   if (state.tier !== 'city') for (const id of CITY_ONLY) p.layers[id].on = false;
   return p;
 }
@@ -650,7 +685,7 @@ function onHover(hit) {
 function ensurePreview() {
   if (preview) return;
   try {
-    preview = new Preview($('view'), { onHover, textures: state.scene.textures, moving: !QUERY.has('still') && !navigator.webdriver });
+    preview = new Preview($('view'), { onHover, textures: state.scene.textures, backdrop: state.scene.backdrop, moving: !QUERY.has('still') && !navigator.webdriver });
     preview.setLight(state.scene.az, state.scene.el);
     preview.setShadows(state.scene.shadows);
     if (state.model) preview.setLayers(state.model.layers, state.model.info);
@@ -674,7 +709,11 @@ function initLight() {
   $('shadows').addEventListener('change', () => { state.scene.shadows = $('shadows').checked; if (preview) preview.setShadows(state.scene.shadows); });
   $('textures').addEventListener('change', () => { state.scene.textures = $('textures').checked; if (preview) preview.setTextures(state.scene.textures); });
   for (const id of ['retry', 'retry2']) $(id).addEventListener('click', () => generate());
-  $('backToArea').addEventListener('click', () => goto(1));
+  for (const id of ['backToArea', 'loadCancel']) $(id).addEventListener('click', () => goto(1));
+  const table = () => { for (const b of document.querySelectorAll('#backdrop button')) b.setAttribute('aria-pressed', String(b.dataset.backdrop === state.scene.backdrop)); };
+  for (const b of document.querySelectorAll('#backdrop button')) b.addEventListener('click', () => { state.scene.backdrop = b.dataset.backdrop; table(); if (preview) preview.setBackdrop(state.scene.backdrop); });
+  table();
+  setInterval(() => { if (!$('loading').hidden && state.busy) renderClock(); }, 500);
 }
 
 // ---- generation ----------------------------------------------------------------
@@ -695,6 +734,13 @@ function schedule(ms) {
   clearTimeout(timer);
   timer = setTimeout(() => { if (state.step > 1 && state.bbox) generate(); }, ms);
 }
+/** The loading card: how far, for how long, and a table where the model grows as the work goes on. */
+function renderClock() {
+  const p = Math.min(0.99, Math.max(0.02, state.progress));
+  $('loadTime').textContent = t('elapsed', { p: Math.round(p * 100), s: Math.round((performance.now() - (state.started || performance.now())) / 1000) });
+  $('loadQuip').textContent = t('quip' + Math.min(8, Math.floor(p * 9)));
+  $('loading').dataset.grown = Math.min(6, Math.floor(p * 7));
+}
 function renderStatus(stage) {
   const chip = $('status'), load = $('loading');
   if (state.step === 1) { chip.hidden = true; load.hidden = true; return; }
@@ -709,7 +755,8 @@ function renderStatus(stage) {
     $('loadTitle').textContent = failed ? t('errorTitle') : t('loadTitle');
     $('loadError').hidden = !failed;
     $('loadErrorText').textContent = failed ? state.failed : '';
-    $('loadStage').hidden = $('loadBarBox').hidden = $('loadNote').hidden = failed;
+    $('loadStage').hidden = $('loadBarBox').hidden = $('loadNote').hidden = $('loadTime').hidden = $('loadQuip').hidden = $('loadCancel').hidden = failed;
+    renderClock();
     if (stage) $('loadStage').textContent = stage;
     else if (!state.busy) $('loadStage').textContent = t('loadNet');
     $('loadBar').style.width = Math.round(Math.max(0.04, state.progress) * 100) + '%';
@@ -750,7 +797,7 @@ async function generate() {
   state.busy = true; state.failed = false; state.stale = false; state.progress = 0;
   $('error').hidden = true; $('warnings').innerHTML = ''; $('log').innerHTML = '';
   renderStatus(t('loadNet'));
-  const started = performance.now();
+  const started = state.started = performance.now();
   const warnings = [];
   const key = areaKey();
   try {

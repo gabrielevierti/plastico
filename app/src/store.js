@@ -30,7 +30,7 @@ export function padded(b, tier) {
 }
 
 // The index (without the bulky text) lives in localStorage; the texts in IndexedDB.
-const INDEX = 'plastico.osm';
+const INDEX = 'plastico.osm2';
 const readIndex = () => { try { return JSON.parse(localStorage.getItem(INDEX)) || []; } catch { return []; } };
 const writeIndex = (list) => { try { localStorage.setItem(INDEX, JSON.stringify(list)); } catch { /* private mode */ } };
 

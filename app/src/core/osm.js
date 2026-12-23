@@ -4,6 +4,15 @@ import { cleanRing } from './geo.js';
 
 // Carriageway width in metres, a rank used to decide what survives at small
 // scales (2 = always wanted, 0 = first to go), and whether it has pavements.
+/** What the map says about parking on one side of a street: 'parallel', 'diagonal', 'perpendicular', 'no', or null when it says nothing. */
+function parkingTag(t, side) {
+  const get = (k) => t[`parking:${side}${k}`] || t[`parking:both${k}`], old = t[`parking:lane:${side}`] || t['parking:lane:both'];
+  const v = get('') || old;
+  if (!v) return null;
+  if (/^(no|separate|none|no_parking|no_stopping|fire_lane)$/.test(v)) return 'no';
+  const o = get(':orientation') || old;
+  return /^(parallel|diagonal|perpendicular)$/.test(o) ? o : null;
+}
 export const ROADS = {
   motorway: [14, 2, 0], trunk: [12, 2, 0], primary: [10, 2, 1],
   motorway_link: [7, 1, 0], trunk_link: [7, 1, 0], primary_link: [7, 1, 0],
@@ -137,7 +146,7 @@ export function parseOsm(elements, toXY) {
   const out = {
     buildings: [], parts: [], roads: [], roadAreas: [], footLines: [], footAreas: [], rails: [],
     lakes: [], riverAreas: [], riverLines: [], green: [], coast: [], trees: [], treeRows: [], parkings: [],
-    crossings: [], fountains: [], urban: [], furniture: [], piers: [],
+    crossings: [], fountains: [], urban: [], furniture: [], piers: [], barriers: [], gates: [],
   };
   const proj = (g) => g.map((p) => toXY(p.lon, p.lat));
   const ringsOf = (el) => {
@@ -166,12 +175,17 @@ export function parseOsm(elements, toXY) {
       else if (t.highway === 'crossing') {
         out.crossings.push({ p: toXY(el.lon, el.lat), id: el.id });
       }
+      if (/^(gate|lift_gate|swing_gate|sliding_gate|kissing_gate)$/.test(t.barrier || '')) out.gates.push({ p: toXY(el.lon, el.lat), id: el.id, wide: t.barrier !== 'kissing_gate' && t.foot !== 'designated' && t.motor_vehicle !== 'no' });
       const kind = t.highway === 'street_lamp' ? 'lamp' : t.barrier === 'bollard' ? 'bollard' : t.highway === 'traffic_signals' ? 'signal'
         : t.highway === 'stop' || t.highway === 'give_way' || t.traffic_sign ? 'sign' : t.highway === 'bus_stop' || (t.public_transport === 'platform' && t.bus === 'yes') ? 'stop'
           : t.railway === 'subway_entrance' ? 'metro' : null;
       if (kind) out.furniture.push({ kind, p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       else if (t.amenity === 'fountain') out.fountains.push({ p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       continue;
+    }
+    if (t.barrier && el.type === 'way' && el.geometry && !isTunnel(t)) {
+      const kind = /^(fence|guard_rail|handrail)$/.test(t.barrier) ? 0 : /^(wall|retaining_wall|city_wall)$/.test(t.barrier) ? 1 : t.barrier === 'hedge' ? 2 : -1;
+      if (kind >= 0) out.barriers.push({ line: proj(el.geometry), kind, id: el.id });
     }
     if (t.natural === 'coastline' && el.type === 'way' && el.geometry) { out.coast.push(el.geometry); continue; }
     if (t.natural === 'tree_row' && el.type === 'way' && el.geometry) { out.treeRows.push({ line: proj(el.geometry), id: el.id }); continue; }
@@ -219,13 +233,14 @@ export function parseOsm(elements, toXY) {
         continue;
       }
       let w = parseLength(t.width);
-      if (!(w > 1 && w < 60)) {
+      const widthKnown = w > 1 && w < 60;
+      if (!widthKnown) {
         const lanes = parseInt(t.lanes, 10);
         w = lanes > 0 && lanes < 12 && cls[0] > 4 ? Math.max(cls[0], lanes * 3.3) : cls[0];
       }
       const kerb = cls[2] === 1 && t.sidewalk !== 'no' && t.sidewalk !== 'none' && t.sidewalk !== 'separate';
       out.roads.push({ line: proj(el.geometry), width: w, rank: cls[1], kerb, id: el.id, cls: t.highway, lanes: parseInt(t.lanes, 10) || 0,
-        oneway: t.oneway === 'yes' || t.junction === 'roundabout' });
+        oneway: t.oneway === 'yes' || t.junction === 'roundabout', name: t.name || '', widthKnown, park: { left: parkingTag(t, 'left'), right: parkingTag(t, 'right') } });
       continue;
     }
     if (t.waterway && WATERWAYS[t.waterway] && el.type === 'way' && el.geometry) {
@@ -304,7 +319,7 @@ const GREY_TYPES = new Set(['industrial', 'warehouse', 'commercial', 'retail', '
 const STONE_TYPES = new Set(['church', 'cathedral', 'chapel', 'civic', 'public', 'government', 'castle', 'monastery', 'temple', 'mosque', 'synagogue']);
 // Plaster tones of an ordinary street, picked per building so neighbours differ.
 // Unknown walls stay close to neutral, like the card of an architect's model: three quiet plasters.
-const PLASTER = ['#e8e3d8', '#d9d1c2', '#e8e3d8', '#cbc6bc', '#d9d1c2'];
+const PLASTER = ['#eadfc8', '#e0c9a4', '#eadfc8', '#d3b48c', '#e0c9a4'];
 
 /** Heights in metres, roof description and the colours this building would like. */
 export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, look = null) {
@@ -342,8 +357,8 @@ export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, 
     (GREY_TYPES.has(type) ? '#cbc6bc' : STONE_TYPES.has(type) ? '#d9d1c2' : PLASTER[Math.floor(seed * PLASTER.length)]);
   const pitched = shape !== 'flat';
   // flat roofs: gravel on most, dark felt on some
-  const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] || (look ? (pitched && look.tiled > 0.34 ? '#99614c' : look.color) : null) ||
-    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#99614c') : '#a5a49f');
+  const roofColor = parseColor(tags['roof:colour']) || parseColor(tags['roof:color']) || ROOF_MATERIAL[tags['roof:material']] || (look ? (pitched && look.tiled > 0.34 ? '#a9644a' : look.color) : null) ||
+    (pitched ? (shape === 'dome' || shape === 'onion' ? '#7fa596' : '#a9644a') : '#a5a49f');
   return { h, min, known: levels > 0 || parseLength(tags.height) > 0, shape, guessed, roof, across: tags['roof:orientation'] === 'across', wall, roofColor, type, seed,
     name: tags.name || tags['name:it'] || tags.official_name || null };
 }

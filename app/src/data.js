@@ -32,7 +32,8 @@ export function overpassQuery(b, tier, street = false) {
       'node["natural"="tree"];', 'way["natural"="tree_row"];', 'node["highway"="crossing"];', 'nwr["amenity"="fountain"];',
       'wr["amenity"="parking"];', 'wr["man_made"="pier"];');
     // small areas also get what stands on the pavement
-    if (street) q.push('node["highway"~"^(street_lamp|traffic_signals|stop|give_way|bus_stop)$"];', 'node["barrier"="bollard"];', 'node["railway"="subway_entrance"];', 'node["traffic_sign"];');
+    if (street) q.push('node["highway"~"^(street_lamp|traffic_signals|stop|give_way|bus_stop)$"];', 'node["barrier"="bollard"];', 'node["railway"="subway_entrance"];', 'node["traffic_sign"];',
+      'way["barrier"~"^(fence|wall|retaining_wall|city_wall|hedge|guard_rail)$"];', 'node["barrier"~"^(gate|lift_gate|swing_gate|sliding_gate|kissing_gate)$"];');
   } else if (tier === 'region') {
     q.push('way["highway"~"^(motorway|trunk|primary|secondary|tertiary|motorway_link|trunk_link|primary_link)$"];',
       'way["waterway"~"^(river|stream|canal)$"];', 'way["railway"~"^(rail|narrow_gauge)$"];');
@@ -203,25 +204,28 @@ export function smooth(d, nx, ny, r = 1) {
  * Source: Esri World Imagery. Its terms allow tracing features from it to make vector data, with
  * attribution; the photo itself is only read, never stored, shown or exported.
  */
-const AERIAL = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
-export async function fetchAerial(bbox, widthM, heightM, onProgress = () => {}) {
-  const lat = (bbox.s + bbox.n) / 2, long = Math.max(widthM, heightM), mpp = Math.max(0.6, long / 1400);
-  let z = Math.min(18, Math.round(Math.log2(156543.034 * Math.cos(lat * Math.PI / 180) / mpp))), x0, x1, y0, y1;
+const AERIAL = 'https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?blankTile=false';
+export async function fetchAerial(bbox, widthM, heightM, onProgress = () => {}, cap = 19) {
+  const lat = (bbox.s + bbox.n) / 2, long = Math.max(widthM, heightM), mpp = Math.max(0.2, long / 2300);      // cars need pixels of 0.4 m or less
+  if (cap < 14) throw new Error('no photo here');
+  let z = Math.min(cap, Math.round(Math.log2(156543.034 * Math.cos(lat * Math.PI / 180) / mpp))), x0, x1, y0, y1;
   for (;; z--) {
     x0 = Math.floor(mercX(bbox.w, z) / 256); x1 = Math.floor(mercX(bbox.e, z) / 256); y0 = Math.floor(mercY(bbox.n, z) / 256); y1 = Math.floor(mercY(bbox.s, z) / 256);
-    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 49) break;
+    if ((x1 - x0 + 1) * (y1 - y0 + 1) <= 81) break;
   }
   const W = (x1 - x0 + 1) * 256, H = (y1 - y0 + 1) * 256, cv = new OffscreenCanvas(W, H), g = cv.getContext('2d', { willReadFrequently: true }), jobs = [];
   for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) jobs.push([x, y]);
-  const total = jobs.length; let done = 0;
+  const total = jobs.length; let done = 0, missing = false;
   await Promise.all(Array.from({ length: 6 }, async () => {
-    for (let j; (j = jobs.pop());) {
+    for (let j; !missing && (j = jobs.pop());) {
       const res = await fetch(AERIAL.replace('{z}', z).replace('{y}', j[1]).replace('{x}', j[0]));
+      if (res.status === 404) { missing = true; return; }
       if (!res.ok) throw new Error('HTTP ' + res.status);
       g.drawImage(await createImageBitmap(await res.blob()), (j[0] - x0) * 256, (j[1] - y0) * 256);
       onProgress(++done, total);
     }
   }));
+  if (missing) return fetchAerial(bbox, widthM, heightM, onProgress, z - 1);      // not photographed this closely: one step back
   const src = g.getImageData(0, 0, W, H).data, real = 156543.034 * Math.cos(lat * Math.PI / 180) / 2 ** z;
   const nx = Math.max(8, Math.round(widthM / real)), ny = Math.max(8, Math.round(heightM / real)), rgb = new Uint8Array(nx * ny * 3);
   for (let j = 0; j < ny; j++) {

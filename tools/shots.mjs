@@ -54,7 +54,7 @@ async function app(file, { center, size, step = 2, view, lang = 'it', w = 1440, 
   await page.close();
   console.log('  ' + file);
 }
-const only = process.argv[2], stage = { w: 1600, h: 800, clip: { x: 0, y: 0, width: 1185, height: 790 }, bare: true };
+const only = process.argv[2], stage = { w: 1600, h: 800, clip: { x: 112, y: 68, width: 1050, height: 700 }, bare: true };
 const todo = [
   ...['it', 'en'].flatMap((lang) => [
     [`step2-${lang}.webp`, { center: [24.9445, 60.1705], size: 600, view: [-38, 34, 1.5], lang }],

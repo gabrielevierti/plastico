@@ -150,7 +150,7 @@ export function roadMarkings({ roads, crossings, s, lw, edges = true }) {
   roads.forEach((r, ri) => {
     const m = ms[ri];
     const lanes = r.lanes || (r.oneway ? 1 : 2);
-    const lined = LINED.has(r.cls) || (r.lanes >= 2 && (PRIORITY[r.cls] ?? 0) >= 3);
+    const lined = r.lined || LINED.has(r.cls) || (r.lanes >= 2 && (PRIORITY[r.cls] ?? 0) >= 3);
     if (!lined || m.length < dashL * 2) return;
     const room = r.w - 2 * Math.max(0.3 * s, 0.25);
     const lane = room / Math.max(1, lanes);

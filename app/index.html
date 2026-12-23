@@ -13,6 +13,22 @@
 </head>
 <body class="app">
 
+<header class="brand">
+  <a class="logo" href="../" data-i18n-title="home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 22 16 28 29 22 16 16Z" fill="#e9c93b"/><path d="M3 16 16 22 29 16 16 10Z" fill="#3e7a66"/><path d="M3 10 16 16 29 10 16 4Z" fill="#10201b"/></svg>
+    <span>Plastico</span>
+  </a>
+  <div class="lang" role="group" aria-label="Lingua / Language">
+    <button type="button" data-lang="it">IT</button><button type="button" data-lang="en">EN</button>
+  </div>
+</header>
+
+<nav class="steps" aria-label="Passi">
+  <button type="button" data-step="1"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 9c-6 0-10 4.300-10 9.600C14 26 24 35 24 35s10-9 10-16.400C34 13.3 30 9 24 9Z"/><circle cx="24" cy="18.500" r="3.600"/><path d="M10 31 6 39h36l-4-8"/></svg><span><b>1</b> <em data-i18n="step1"></em></span></button>
+  <button type="button" data-step="2"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 32 24 40 42 32"/><path d="M12 29.500V17l7-3 7 3v18.800"/><path d="M26 21l6-2.5 5 2.200V34"/><path d="M12 17l7 3 7-3M19 20v13"/></svg><span><b>2</b> <em data-i18n="step2"></em></span></button>
+  <button type="button" data-step="3"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 7v19M17 19.500l7 7 7-7"/><path d="M8 28v9.500h32V28"/></svg><span><b>3</b> <em data-i18n="step3"></em></span></button>
+</nav>
+
 <main class="stage">
   <div id="mapWrap" class="pane">
     <div id="map"></div>
@@ -36,12 +52,23 @@
     </div>
     <div id="loading" class="loading" role="status" hidden>
       <div class="loadCard">
-        <svg class="stack" viewBox="0 0 64 64" aria-hidden="true">
-          <path class="s1" d="M6 44 32 56 58 44 32 32Z"/><path class="s2" d="M6 32 32 44 58 32 32 20Z"/><path class="s3" d="M6 20 32 32 58 20 32 8Z"/>
+        <svg class="scene" viewBox="0 0 320 220" aria-hidden="true">
+          <ellipse class="ground" cx="160" cy="186" rx="128" ry="15"/>
+          <path class="side" d="M40 128 160 184 280 128V142L160 198 40 142Z"/><path class="top" d="M160 72 280 128 160 184 40 128Z"/>
+          <path class="p green" d="M160 72 218 99 147 132 89 105Z"/>
+          <path class="p street" d="M89 105 97 101 217 157 209 161Z"/><path class="p street" d="M218 99 226 103 106 159 98 155Z"/>
+          <g class="p block b1"><path class="l" d="M196 122V64L222 76V134Z"/><path class="r" d="M248 122V64L222 76V134Z"/><path class="t" d="M196 64 222 52 248 64 222 76Z"/></g>
+          <g class="p block b2"><path class="l" d="M134 162V136L160 148V174Z"/><path class="r" d="M186 162V136L160 148V174Z"/><path class="roof" d="M134 136 148 118 174 130 160 148Z"/><path class="roof dark" d="M160 148 174 130 186 136Z"/></g>
+          <g class="p block b3"><path class="l" d="M62 132V112L82 121V141Z"/><path class="r" d="M102 132V112L82 121V141Z"/><path class="t" d="M62 112 82 103 102 112 82 121Z"/></g>
+          <g class="p tree t1"><path d="M126 112V98"/><circle cx="126" cy="90" r="11"/></g><g class="p tree t2"><path d="M152 100V88"/><circle cx="152" cy="80" r="9"/></g><g class="p tree t3"><path d="M160 122V110"/><circle cx="160" cy="102" r="9"/></g>
+          <g class="p car"><path class="l" d="M120 143V137L132 131V137Z"/><path class="r" d="M120 143 113 140V134L120 137Z"/><path class="t" d="M113 134 125 128 132 131 120 137Z"/></g>
         </svg>
+        <p id="loadQuip" class="quip"></p>
         <h2 id="loadTitle"></h2>
         <p id="loadStage"></p>
         <div class="bar" id="loadBarBox"><i id="loadBar"></i></div>
+        <p id="loadTime" class="loadNote"></p>
+        <button type="button" id="loadCancel" data-i18n="loadCancel"></button>
         <p id="loadNote" class="loadNote"></p>
         <div id="loadError" hidden>
           <p id="loadErrorText"></p>
@@ -53,21 +80,7 @@
 </main>
 
 <aside class="panel">
-  <header class="brand">
-    <a class="logo" href="../" data-i18n-title="home">
-      <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 22 16 28 29 22 16 16Z" fill="#e9c93b"/><path d="M3 16 16 22 29 16 16 10Z" fill="#3e7a66"/><path d="M3 10 16 16 29 10 16 4Z" fill="#10201b"/></svg>
-      <span>Plastico</span>
-    </a>
-    <div class="lang" role="group" aria-label="Lingua / Language">
-      <button type="button" data-lang="it">IT</button><button type="button" data-lang="en">EN</button>
-    </div>
-  </header>
 
-  <nav class="steps" aria-label="Passi">
-    <button type="button" data-step="1"><b>1</b><span data-i18n="step1"></span></button>
-    <button type="button" data-step="2"><b>2</b><span data-i18n="step2"></span></button>
-    <button type="button" data-step="3"><b>3</b><span data-i18n="step3"></span></button>
-  </nav>
 
   <section data-panel="1">
     <h2 data-i18n="areaTitle"></h2>
@@ -117,8 +130,10 @@
 
   <section data-panel="2" hidden>
     <h2 data-i18n="modelTitle"></h2>
+    <p class="help" data-i18n="modelHelp"></p>
     <div id="error" class="error" hidden><b data-i18n="errorTitle"></b><span id="errorText"></span></div>
     <ul id="warnings" class="warnings"></ul>
+    <div id="looks" class="looks" role="group"></div>
 
     <details class="group" open>
       <summary><span data-i18n="sizeTitle"></span><em id="sizeSum"></em></summary>
@@ -159,6 +174,7 @@
       <label class="check"><input id="roofDetails" type="checkbox" checked><span data-i18n="roofDetails"></span></label>
       <label class="check"><input id="photo" type="checkbox" checked><span data-i18n="photo"></span></label>
       <small class="note" id="photoNote"></small>
+      <label class="check"><input id="traffic" type="checkbox"><span data-i18n="traffic"></span></label>
       <div class="field"><span data-i18n="facade"></span>
         <div id="facade" class="seg" role="group">
           <button type="button" data-facade="plain" data-i18n="fac_plain"></button>
@@ -191,7 +207,7 @@
       <div id="filaments" class="filaments"></div>
     </details>
 
-    <details class="group" open>
+    <details class="group">
       <summary><span data-i18n="lightTitle"></span><em id="lightSum"></em></summary>
       <p class="note" data-i18n="lightHelp"></p>
       <label class="field"><span data-i18n="sunAz"></span>
@@ -201,6 +217,9 @@
         <div class="slider"><input id="sunEl" type="range" min="8" max="85" step="1" value="38"><output id="sunElOut"></output></div>
       </label>
       <label class="check"><input id="shadows" type="checkbox" checked><span data-i18n="shadows"></span></label>
+      <div class="field"><span data-i18n="backdrop"></span>
+        <div id="backdrop" class="seg" role="group"><button type="button" data-backdrop="light" data-i18n="back_light"></button><button type="button" data-backdrop="mat" data-i18n="back_mat"></button></div>
+      </div>
       <label class="check"><input id="textures" type="checkbox" checked><span data-i18n="textures"></span></label>
     </details>
 
