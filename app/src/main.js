@@ -5,8 +5,6 @@ import { nearestColor } from './core/osm.js';
 import { printAdvice, widestFit, fitsBed } from './core/advice.js';
 import { FDM, RESIN, CUSTOM, printerBy } from './core/printers.js';
 import { SketchTable } from './sketch.js';
-import { initVivo } from './vivo.js';
-import { shareFile } from './bridge.js';
 import { loadOsm, saveOsm, forgetOsm, padded } from './store.js';
 import { write3mf, writeStl, writeStlZip, filamentPlan, gather } from './core/export.js';
 import { fetchOsm, fetchDem, fetchAerial, searchPlace, tierFor, LIMITS } from './data.js';
@@ -18,7 +16,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const svgEl = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(attrs)) e.setAttribute(k, attrs[k]); return e; };
 const QUERY = new URLSearchParams(location.search);
 const WIDEST = 400;
-const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'vehicles', 'furniture', 'boats', 'ferries'];
+const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'ferries'];
 const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'barriers', 'markings', 'furniture', 'boats']);
 const NEEDS = { trees: ['trees', 0.2], markings: ['markings', 0.33], vehicles: ['vehicles', 0.45], barriers: ['barriers', 0.4], furniture: ['furniture', 0.9], boats: ['boats', 0.1] };
 const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles', 'barriers', 'furniture', 'boats', 'ferries']);
@@ -69,8 +67,8 @@ const GROUPED = new Set(['roofs', 'buildings', 'vehicles']);
 /** Each kind of wall or roof goes to the colour of the palette that is closest to its own; `refs` remembers the
  *  palette as it was chosen, so that changing one colour afterwards does not shuffle the others. */
 function setRefs(id) { for (const k of id ? [id] : Object.keys(state.params.layers)) state.refs[k] = state.params.layers[k].colors.slice(); }
-function wearTones() {
-  const m = state.model; if (!state.tones || !m) return;
+function wearTones(m = state.model) {
+  if (!state.tones || !m) return;
   for (const [id, colors] of Object.entries(m.info.tones || {})) if (state.params.layers[id] && colors.length) state.params.layers[id].colors = colors.slice(0, MAX_COLORS[id]);
   const roofs = [...new Set(m.layers.filter((l) => l.id === 'roofs').map((l) => l.tone || l.ideal))]; if (roofs.length) state.params.layers.roofs.colors = roofs.slice(0, MAX_COLORS.roofs);
   setRefs();
@@ -192,6 +190,7 @@ function renderNav() {
   $('prev').disabled = state.step === 1;
   $('next').hidden = state.step === 3;
   $('next').textContent = t(state.step === 1 ? 'next1' : 'next2');
+  $('prev').hidden = state.step === 1;
   $('next').disabled = state.step === 1 && !areaReady();
 }
 
@@ -990,7 +989,7 @@ async function generate() {
   }
   renderStats(); renderFilaments(); renderExport(); renderStatus(); renderAdvice();
   state.queued = false;
-  if (!state.failed && shapeKey() !== state.shapeKey) markStale(30);
+  if (!state.failed && state.step > 1 && shapeKey() !== state.shapeKey) markStale(30);
 }
 
 function runWorker(payload) {
@@ -1049,7 +1048,6 @@ function renderExport() {
   $('filaments2').hidden = fmt === 'solid';
   $('download').disabled = !ready;
   $('exportHelp').hidden = ready;
-  $('keep').hidden = !ready || state.step < 2;
   renderFilaments();
 }
 /** All the parts melted into one closed solid. Done aside, so that the page does not freeze. */
@@ -1061,6 +1059,7 @@ function joinParts(parts) {
     w.postMessage({ parts: parts.map((l) => ({ positions: l.positions, indices: l.indices })) });
   });
 }
+
 /** One model out as a file, for the chosen printer. Used by the Export step and by the saved models. */
 function exportModel(model, off, fmt, title, say) {
   const name = ((title || '').trim() || 'plastico').replace(/[^\p{L}\p{N} ._-]+/gu, '-');
@@ -1090,7 +1089,7 @@ function initExport() {
     exportModel(state.model, off, document.querySelector('input[name="fmt"]:checked').value, $('fileName').value, (m) => { $('exportStatus').textContent = m; });
   });
 }
-const save = (bytes, name, type) => shareFile(bytes, name, type);
+const save = (bytes, name, type) => { const url = URL.createObjectURL(new Blob([bytes], { type })), a = Object.assign(document.createElement('a'), { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 30000); };
 
 // ---- boot --------------------------------------------------------------------
 function init() {
@@ -1103,16 +1102,12 @@ function init() {
   $('full').addEventListener('click', () => {
     if (document.fullscreenElement) document.exitFullscreen(); else if ($('viewWrap').requestFullscreen) $('viewWrap').requestFullscreen();
   });
-  if (QUERY.has('vehicles')) state.params.layers.vehicles.on = true;
   if (QUERY.get('detail')) { state.params.detail = Math.max(-2, Math.min(2, Number(QUERY.get('detail')))); $('detail').value = state.params.detail; }
   if (QUERY.get('facade')) state.params.facade = QUERY.get('facade');
   if (QUERY.has('waves')) state.params.waves = true;
   for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
   table = new SketchTable($('table'));
   setRefs(); initArea(); initSize(); initLight(); initExport(); initLang();
-  initVivo({ state, preview: () => preview, exportModel,
-    printerLine: () => { const p = printerNow(); return t(state.params.printer === 'resin' ? 'readyResin' : 'readyFor', { p: p.custom ? t('customPrinter') : `${p.brand} ${p.name}`, n: nozzleNow().replace('.', getLang() === 'it' ? ',' : '.') }); },
-    colourFormat: () => (printerNow().brand === 'Prusa' ? 'standard' : 'bambu') });
   setFormat(); setShape(QUERY.get('shape') || 'rect');
   if (QUERY.get('preset')) applyPreset(QUERY.get('preset'));
   goto(1);

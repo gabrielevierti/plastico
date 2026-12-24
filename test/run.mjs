@@ -64,7 +64,7 @@ for (const cfg of cases) {
   M.setup();
   const scene = makeScene(cfg.scene);
   const t0 = performance.now();
-  const res = buildModel(M, { ...scene, shape: cfg.shape ? cfg.shape(scene) : undefined, params: { ...cfg.params, mono: !!cfg.mono } });
+  const res = buildModel(M, { ...scene, shape: cfg.shape ? cfg.shape(scene) : undefined, params: { small: true, ...cfg.params, mono: !!cfg.mono } });
   const dt = performance.now() - t0;
   const i = res.info;
   console.log(`  ${dt.toFixed(0)} ms, 1:${i.scale.toFixed(0)}, ${i.widthMm.toFixed(0)} x ${i.heightMm.toFixed(0)} x ${i.topMm.toFixed(1)} mm, ` +

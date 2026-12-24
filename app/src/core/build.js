@@ -2,8 +2,8 @@
 // All booleans are done by Manifold, so every output is a valid printable solid
 // and no two parts share volume.
 
-import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing } from './geo.js';
-import { parseOsm, stitch, buildingInfo, nearestColor, hash } from './osm.js';
+import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing, groundUnderHouses, paintRings } from './geo.js';
+import { parseOsm, stitch, buildingInfo, nearestColor, hash, isMonument } from './osm.js';
 import { planStreets, lotBays, pavedWidth, measureLine, along } from './streets.js';
 import { vegetation, roofLook, coarser, leanOf, findCars, placeTones, lift, mainColours } from './aerial.js';
 import { seaPolygons } from './coast.js';
@@ -13,6 +13,7 @@ export const DEFAULTS = {
   widthMm: 180,          // print size along the east-west side
   baseMm: 2,             // solid base under the lowest point
   zExag: 1.5,            // vertical exaggeration of the terrain
+  small: false,          // cars, street furniture and moored boats
   buildingScale: 1,      // extra factor on building heights
   levelHeightM: 3,       // metres per storey when only levels are known
   minFeatureMm: 1,       // footprints thinner than this are not printed as they are
@@ -259,16 +260,7 @@ function sketchOf(feats, dem, W, H, s, P) {
     ferries: feats.ferries.slice(0, 40).map((f) => simplifyLine(f.line, W / 300).map(q)), rails: feats.rails.filter((f) => seen(f.line)).slice(0, 80).map((f) => simplifyLine(f.line, W / 350).map(q)),
     name: { water: named(feats.lakes), green: named(feats.green) }, count: { buildings: feats.buildings.length, trees: all.length, roads: feats.roads.length, rails: feats.rails.length } };
 }
-/** What the living view needs to move things about: the ground as a coarse grid, and the ways as lines. Never printed. */
-function liveOf(grid, W, H, roads, rails, ferries, rise, bbox) {
-  const n = 129, z = new Float32Array(n * n), q = (l) => simplifyLine(l, 0.03).map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]);
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = grid.at(-W / 2 + i / (n - 1) * W, -H / 2 + j / (n - 1) * H);
-  const inside = (l) => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (const p of l) { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c = Math.min(c, p[1]); d = Math.max(d, p[1]); } return b > -W / 2 && a < W / 2 && d > -H / 2 && c < H / 2; };
-  return { n, z, rise, bbox,
-    roads: roads.filter((f) => inside(f.line)).map((f) => ({ l: q(f.line), w: f.w, cls: f.cls, one: !!f.oneway, name: f.name || '' })),
-    rails: rails.filter((f) => inside(f.line)).map((f) => ({ l: q(f.line), kind: f.kind })),
-    ferries: ferries.filter((f) => inside(f.line)).map((f) => ({ l: q(f.line), name: f.name || '' })) };
-}
+/** The small things of a street and a park, for the living view to make in its own way: where they are, nothing more. */
 const elevOf = (dem) => (u, v) => dem.data[Math.min(dem.ny - 1, Math.round(v * (dem.ny - 1))) * dem.nx + Math.min(dem.nx - 1, Math.round(u * (dem.nx - 1)))] || 0;
 
 export function buildModel(M, input, progress = () => {}) {
@@ -286,6 +278,8 @@ export function buildModel(M, input, progress = () => {}) {
   P.minFeatureMm *= fine < 1 ? Math.max(0.4, fine * 0.8) : fine;
   P.minRoadMm *= fine;
   const lod = detailFor(s, fine, P.detail);
+  if (!P.small) lod.vehicles = lod.furniture = lod.boats = false;      // cars, lamp posts and moored boats are too small for a model of a town: only when asked for by name
+  let levelled = false;
   const pick = (id, ideal) => nearestColor(L[id].colors, ideal);
   // The steps between layers are set for a street seen close. Further away the same step would be a trench or a cliff:
   // it shrinks with the scale, down to what a layer of the print can still show.
@@ -310,6 +304,12 @@ export function buildModel(M, input, progress = () => {}) {
     feats.seenTrees = seen.trees.map((t) => ({ p: back2(t.p), r: t.r }));
   }
   if (input.sketch) progress('sketch', sketchOf(feats, elevOf(input.dem), W, H, s, P));
+  {
+    // on level land the survey's hills are roofs: the ground under the houses comes from the open land around them
+    const dn = input.dem.nx, dm = input.dem.ny, built = new Uint8Array(dn * dm);
+    for (const b of feats.buildings.concat(feats.parts)) paintRings(built, dn, dm, -W / 2, -H / 2, W, H, [b.rings[0]]);
+    levelled = groundUnderHouses(elev, dn, dm, built, W / (dn - 1) / s) >= 0;
+  }
   const hasCoast = feats.coast.length > 0;
   let eMin = Infinity, eMax = -Infinity;
   for (let i = 0; i < elev.length; i++) {
@@ -552,6 +552,7 @@ export function buildModel(M, input, progress = () => {}) {
         const bb = xs.bounds();
         const mine = parts.filter((p, i) => centres[i][0] > bb.min[0] && centres[i][0] < bb.max[0] && centres[i][1] > bb.min[1] && centres[i][1] < bb.max[1]);
         if (!mine.length) { kept.push(b); continue; }
+        if (isMonument(b.tags)) for (const p of mine) p.plain = true;
         const covered = unionAreas(mine);
         const a = xs.area();
         if (!(a > 0) || xs.intersect(covered).area() / a < 0.3) { kept.push(b); continue; }
@@ -649,12 +650,15 @@ export function buildModel(M, input, progress = () => {}) {
     }
   }
   const tracksXS = join(join(railXS, bedXS), tramRailXS);
+  const tramBed = tramRailXS && !empty(tramRailXS) ? strokeAll(rails.filter((f) => f.kind === 'tram'), () => (lod.twoRails ? Math.max(1.435 * s, 1.0 * fine) + Math.max(1.5 * s, 0.9 * fine) : 1.1)) : null;
 
   let roadXS = null, bayXS = null;
   if (on('roads')) {
     const areas = feats.roadAreas.concat(s >= 0.12 ? feats.parkings : []);
     bayXS = streets && streets.bays.length ? M.CrossSection.union(streets.bays.map((b) => M.CrossSection.evenOdd([b.ring]))).offset(0.04, 'Miter') : null;
     roadXS = join(join(strokeAll(roads, (f) => f.w), unionAreas(areas)), bayXS);
+    // a tramway off the street lies in its own paved strip, not on the grass
+    if (tramBed) roadXS = join(roadXS, tramBed);
     if (roadXS) {
       // scraps of ground caught between two carriageways are asphalt, not islands
       const small = Math.max(50 * s * s, 2.5), rings = roadXS.toPolygons(), area = (q) => q.reduce((t, p, i) => { const n = q[(i + 1) % q.length]; return t + p[0] * n[1] - n[0] * p[1]; }, 0) / 2;
@@ -912,7 +916,7 @@ export function buildModel(M, input, progress = () => {}) {
   }
 
   // ---- buildings ---------------------------------------------------------------
-  const stats = { ...stats0, buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0, looked: 0 };
+  const stats = { ...stats0, levelled, buildings: 0, roofs: 0, trees: 0, vehicles: 0, windows: 0, furniture: 0, boats: 0, looked: 0 };
   const glassIds = new Set();
   let proudAll = null;               // balconies and cornices: on a slope they can reach into a bank beside the wall
   let buildingsAll = null;
@@ -925,6 +929,13 @@ export function buildModel(M, input, progress = () => {}) {
       b.areaM2 = area; if (look) stats.looked++;
       const tagged = b.tags['roof:colour'] || b.tags['roof:color'];
       i.tone = look && !tagged ? lift(rgbOf(look.color), 0.84) : i.roofColor; i.clay = i.shape !== 'flat' && !tagged && (!look || look.tiled > 0.34);
+    }
+    // No part hangs in the air: one that starts above the ground with nothing under it reaches down to what does stand there.
+    const upper = buildings.filter((b) => b.info.min > 0).sort((p, q) => p.info.min - q.info.min);
+    for (const b of upper) {
+      const c = centroid(b.rings[0]); let rest = 0;
+      for (const o of buildings) { if (o === b || !(o.info.min < b.info.min - 0.2)) continue; const bb = o.xs.bounds(); if (c[0] < bb.min[0] || c[0] > bb.max[0] || c[1] < bb.min[1] || c[1] > bb.max[1] || !inside(o.xs, [c])[0]) continue; rest = Math.max(rest, Math.min(o.info.h, b.info.min)); }
+      if (rest < b.info.min - 0.6) { b.info.min = rest > 0.5 ? rest : 0; stats.propped = (stats.propped || 0) + 1; }
     }
     const sorted = (list, of, k) => mainColours(list.map((b) => ({ rgb: rgbOf(of(b.info)), w: Math.max(0.2, b.areaM2 / 150) })), k).map((c) => hexOf(c));
     if (P.mono) sorts.buildings = [{ ideal: L.buildings.colors[0] }];
@@ -989,8 +1000,9 @@ export function buildModel(M, input, progress = () => {}) {
               }
             } else if (PITCHED.has(info.shape)) {
               // Any outline, courtyards included: the outline shrinks as it rises, with sloping faces between the levels.
-              const run = inr;      // about 32 degrees, flatter on wide buildings so the ridge still forms
-              const pieces = hipRoof(M, xs, top - rh, rh, run, many ? 3 : 5);
+              // an irregular outline gets a slope along its eaves and a level top: a full hip would be a tangle of ridges and valleys
+              const run = Math.min(inr, Math.max(0.42 * inr, 2.2 * s, 0.6 * fine)); rh = Math.max(0.2, rh * run / inr);
+              const pieces = hipRoof(M, xs, top - rh, rh, run, 1);
               if (pieces.length) { roofList.push(...pieces); wallTop = Math.fround(top - rh); shapedRoof = true; }
             }
           }
@@ -1034,7 +1046,8 @@ export function buildModel(M, input, progress = () => {}) {
       if (wallTop - bottom > 0.01) wallList.push(prism(xs, bottom, wallTop));
       // Windows: in rows by storey, counted from the ground on the uphill side, only where the wall is in the open.
       // a fine groove at every storey: it gives a wall its scale without making anything up
-      if (grooves && info.h >= 5 && areaHere > 70 && !(info.min > 0) && info.type !== 'church' && info.type !== 'cathedral') {
+      const plain = b.plain || isMonument(b.tags);
+      if (grooves && !plain && info.h >= 5 && areaHere > 70 && !(info.min > 0)) {
         const levels = Math.max(2, Math.round(parseFloat(b.tags['building:levels']) || info.h / 3.2)), z0 = Math.max(gMin, bottom), sh = (wallTop - ground) / levels;
         const gh = Math.min(0.3 * fine, sh * 0.22), gd = 0.22 * fine;
         if (sh >= 0.75 * fine && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > 2) {
@@ -1042,7 +1055,7 @@ export function buildModel(M, input, progress = () => {}) {
           for (let k = 1; k < levels; k++) { const zf = ground + k * sh; if (zf > gMax + 0.4 && zf < wallTop - gh * 2) floorCuts[wallK].push(prism(skin, zf - gh / 2, zf + gh / 2)); }
         }
       }
-      if (windowsOn && nOpen < 26000 && areaHere > 70) {
+      if (windowsOn && !plain && nOpen < 26000 && areaHere > 70) {
         const z0 = info.min > 0 ? bottom : Math.max(gMax, bottom) + 0.05, z1 = wallTop - (shapedRoof ? 0.05 : 0.1);
         const ww = Math.max(1.15 * s, minWin), wd = Math.max(resin ? 0.16 : 0.26, Math.min(0.5, 0.3 * s));
         if (z1 - z0 >= minWin * 2 && Math.min(bb.max[0] - bb.min[0], bb.max[1] - bb.min[1]) > wd * 5) {
@@ -1139,7 +1152,9 @@ export function buildModel(M, input, progress = () => {}) {
     const free = blocked ? inside(blocked, pts.map((t) => t.p)) : pts.map(() => false);
     const inFrame = inside(inner, pts.map((t) => t.p));
     let keep = pts.filter((t, i) => !free[i] && inFrame[i]);
-    if (keep.length > 3000) keep = keep.sort((a, b) => hash(a.seed * 9973) - hash(b.seed * 9973)).slice(0, 3000);
+    const most = 3000;
+    if (keep.length > most) keep = keep.sort((a, b) => hash(a.seed * 9973) - hash(b.seed * 9973)).slice(0, most);
+    // the model to look at grows its own trees, each a little different: here they are only counted and handed over
     const groups = L.trees.colors.map(() => []);
     const close = s / fine >= 0.35, segs = keep.length > 1500 ? (close ? 8 : 12) : keep.length > 350 ? 16 : 28;
     // crowns: broad, a little uneven, never the same way twice; a trunk only where it can be seen and printed
@@ -1305,7 +1320,7 @@ export function buildModel(M, input, progress = () => {}) {
   }
 
   // ---- street furniture ---------------------------------------------------------
-  let pits = null;
+  let pits = null, lampsMade = [];
   if (on('furniture') && lod.furniture && feats.furniture.length) {
     progress('furniture');
     const made = streetFurniture(M, {
@@ -1328,7 +1343,7 @@ export function buildModel(M, input, progress = () => {}) {
     });
     if (made.pits.length) pits = M.Manifold.union(made.pits).intersect(mask);
     for (const key of Object.keys(solids)) if (key.startsWith('furniture#')) props = props ? bake(props.add(solids[key])) : solids[key];
-    stats.furniture = made.count;
+    stats.furniture = made.count; lampsMade = made.lamps;
   }
 
   // ---- boats (invented) ---------------------------------------------------------
@@ -1441,7 +1456,6 @@ export function buildModel(M, input, progress = () => {}) {
       finest: { line: markXS ? Math.max(0.15 * s, 0.42 * fine) : 0, window: stats.windows ? Math.max(1.15 * s, resin ? 0.28 : 0.5 * Math.min(1, fine)) : 0, pole: stats.furniture ? Math.max(0.25 * s, 0.8 * fine) : 0, rail: tracksXS && lod.twoRails ? Math.max(0.12 * s, 0.42 * fine) : 0 },
       names: names.filter((n) => n.ring && n.ring.length > 2).map((n) => ({ name: n.name, kind: n.kind, ring: simplifyLine(n.ring, 0.1).map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]) })),
       counts: Object.fromEntries(Object.entries(feats).map(([k, v]) => [k, v.length])),
-      live: liveOf(grid, W, H, roads, rails, feats.ferries, { roads: L.roads.raise || 0, rails: stepOf(0.4) }, input.bbox),
     },
     solids, // kept for tests; not transferable
   };

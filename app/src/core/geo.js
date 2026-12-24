@@ -160,3 +160,77 @@ export function pointInRing(p, ring) {
   }
   return inside;
 }
+
+/**
+ * The survey behind the terrain tiles saw roofs, not ground: on level land every large building comes out as a
+ * hillock, and a cathedral as a hill. Where houses stand, the ground is taken from the open land around them, and
+ * the fine ripple of the survey (heights in whole metres) is evened out. Only where the land is nearly level:
+ * a town on a hill keeps its hill, which is far larger than any roof.
+ *   elev: heights in metres, nx by ny, changed in place   built: 1 where a building stands
+ *   cellM: metres per cell   limit: the most relief of the open land (2nd to 98th percentile) that still counts as level
+ * Returns the relief found, in metres, or -1 if nothing was changed.
+ */
+export function groundUnderHouses(elev, nx, ny, built, cellM, limit = 26) {
+  const n = nx * ny;
+  // a roof is seen well beyond its walls: the survey has thirty-metre cells
+  const R = Math.max(1, Math.round(38 / cellM)), near = new Uint8Array(n), row = new Int32Array(Math.max(nx, ny) + 1);
+  for (let pass = 0; pass < 2; pass++) {
+    const src = pass ? Uint8Array.from(near) : built, len = pass ? ny : nx, lines = pass ? nx : ny, step = pass ? nx : 1, jump = pass ? 1 : nx;
+    for (let l = 0; l < lines; l++) {
+      row[0] = 0; for (let i = 0; i < len; i++) row[i + 1] = row[i] + (src[l * jump + i * step] ? 1 : 0);
+      for (let i = 0; i < len; i++) near[l * jump + i * step] = row[Math.min(len, i + R + 1)] - row[Math.max(0, i - R)] > 0 ? 1 : 0;
+    }
+  }
+  // how much the open land rises and falls: that, not the roofs, says whether this is level country
+  let open = 0; for (let i = 0; i < n; i++) if (!near[i]) open++;
+  const few = open < n * 0.02, seen = few ? Float32Array.from(elev).sort() : Float32Array.from(elev).filter((_, i) => !near[i]).sort();
+  const range = few ? (seen[Math.floor(n * 0.5)] - seen[Math.floor(n * 0.02)]) * 2 : seen[Math.floor(seen.length * 0.98)] - seen[Math.floor(seen.length * 0.02)];
+  if (!(range <= limit)) return -1;
+  if (open === n) { blur(elev, nx, ny, Math.round(30 / cellM)); return range; }
+  if (few) { elev.fill(seen[Math.floor(n * 0.1)]); return range; }      // houses everywhere: the lowest tenth of what the survey saw is the nearest thing to the ground
+  // push: ever coarser pictures of the open land...
+  const levels = [{ nx, ny, v: Float32Array.from(elev, (e, i) => (near[i] ? 0 : e)), w: Float32Array.from(near, (b) => (b ? 0 : 1)) }];
+  while (levels[levels.length - 1].nx > 2 || levels[levels.length - 1].ny > 2) {
+    const a = levels[levels.length - 1], bx = Math.ceil(a.nx / 2), by = Math.ceil(a.ny / 2), v = new Float32Array(bx * by), w = new Float32Array(bx * by);
+    for (let j = 0; j < a.ny; j++) for (let i = 0; i < a.nx; i++) { const k = (j >> 1) * bx + (i >> 1), q = a.w[j * a.nx + i]; v[k] += a.v[j * a.nx + i] * q; w[k] += q; }
+    for (let k = 0; k < v.length; k++) if (w[k] > 0) { v[k] /= w[k]; w[k] = 1; }
+    levels.push({ nx: bx, ny: by, v, w });
+  }
+  // ...pull: each gap is filled from the coarser picture
+  for (let l = levels.length - 2; l >= 0; l--) {
+    const a = levels[l], b = levels[l + 1];
+    for (let j = 0; j < a.ny; j++) for (let i = 0; i < a.nx; i++) {
+      const k = j * a.nx + i; if (a.w[k] > 0) continue;
+      const fx = Math.max(0, Math.min(b.nx - 1, (i - 0.5) / 2)), fy = Math.max(0, Math.min(b.ny - 1, (j - 0.5) / 2)), x0 = Math.floor(fx), y0 = Math.floor(fy), x1 = Math.min(b.nx - 1, x0 + 1), y1 = Math.min(b.ny - 1, y0 + 1), tx = fx - x0, ty = fy - y0;
+      a.v[k] = (b.v[y0 * b.nx + x0] * (1 - tx) + b.v[y0 * b.nx + x1] * tx) * (1 - ty) + (b.v[y1 * b.nx + x0] * (1 - tx) + b.v[y1 * b.nx + x1] * tx) * ty; a.w[k] = 1;
+    }
+  }
+  elev.set(levels[0].v);
+  blur(elev, nx, ny, Math.round(30 / cellM));
+  return range;
+}
+function blur(d, nx, ny, r) {
+  if (!(r >= 1)) return;
+  const tmp = new Float32Array(Math.max(nx, ny));
+  for (let pass = 0; pass < 4; pass++) {
+    const along = pass % 2 === 0, len = along ? nx : ny, lines = along ? ny : nx, step = along ? 1 : nx, jump = along ? nx : 1;
+    for (let l = 0; l < lines; l++) {
+      for (let i = 0; i < len; i++) tmp[i] = d[l * jump + i * step];
+      let sum = 0, cnt = 0; for (let i = 0; i <= Math.min(r, len - 1); i++) { sum += tmp[i]; cnt++; }
+      for (let i = 0; i < len; i++) { d[l * jump + i * step] = sum / cnt; const add = i + r + 1, sub = i - r; if (add < len) { sum += tmp[add]; cnt++; } if (sub >= 0) { sum -= tmp[sub]; cnt--; } }
+    }
+  }
+}
+/** Marks on a grid of nx by ny cells over [x0, x0 + w] by [y0, y0 + h] every cell whose centre lies inside one of the rings. */
+export function paintRings(mask, nx, ny, x0, y0, w, h, rings) {
+  const fx = (nx - 1) / w, fy = (ny - 1) / h;
+  for (const ring of rings) {
+    let lo = Infinity, hi = -Infinity; for (const p of ring) { const y = (p[1] - y0) * fy; if (y < lo) lo = y; if (y > hi) hi = y; }
+    for (let j = Math.max(0, Math.ceil(lo)); j <= Math.min(ny - 1, Math.floor(hi)); j++) {
+      const xs = [];
+      for (let i = 0; i < ring.length; i++) { const a = ring[i], b = ring[(i + 1) % ring.length], ya = (a[1] - y0) * fy, yb = (b[1] - y0) * fy; if ((ya <= j) !== (yb <= j)) xs.push(((a[0] - x0) + (j - ya) / (yb - ya) * (b[0] - a[0])) * fx); }
+      xs.sort((p, q) => p - q);
+      for (let k = 0; k + 1 < xs.length; k += 2) for (let i = Math.max(0, Math.ceil(xs[k])); i <= Math.min(nx - 1, Math.floor(xs[k + 1])); i++) mask[j * nx + i] = 1;
+    }
+  }
+}

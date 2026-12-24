@@ -27,9 +27,6 @@ ok(top(far, 'ferries') <= Math.max(top(far, 'water'), top(far, 'sea')) + 0.21, '
 const quads = (r) => r.info.ferries; ok(quads(far) > 20 && quads(far) < 70, `two routes side by side are drawn once (${quads(far)} dashes)`);
 ok(!make(3.5, { layers: { ferries: { on: false } } }).layers.some((l) => l.id === 'ferries'), 'and can be switched off');
 
-const lv = near.info.live;
-ok(lv && lv.n === 129 && lv.z.length === 129 * 129 && lv.roads.length >= 1 && lv.roads[0].cls === 'primary' && lv.ferries.length >= 1, 'the living view gets the ground, the streets and the ferry routes');
-ok(Math.abs(lv.z[64 * 129 + 64] - top(near, 'terrain')) < 0.5, 'and its ground is the ground of the model');
 
 // printers
 const all = [...FDM, ...RESIN];

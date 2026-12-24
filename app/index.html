@@ -18,7 +18,6 @@
     <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 22 16 28 29 22 16 16Z" fill="#e9c93b"/><path d="M3 16 16 22 29 16 16 10Z" fill="#3e7a66"/><path d="M3 10 16 16 29 10 16 4Z" fill="#10201b"/></svg>
     <span>Plastico</span>
   </a>
-  <button type="button" id="openShelf" class="shelfBtn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9 12 13.500 21 9 12 4.500Z"/><path d="M3 14l9 4.500 9-4.500"/></svg><span data-i18n="shelf"></span><b id="shelfCount" hidden></b></button>
   <div class="lang" role="group" aria-label="Lingua / Language">
     <button type="button" data-lang="it">IT</button><button type="button" data-lang="en">EN</button>
   </div>
@@ -166,7 +165,7 @@
       <label class="check"><input id="roofDetails" type="checkbox" checked><span data-i18n="roofDetails"></span></label>
       <label class="check"><input id="photo" type="checkbox" checked><span data-i18n="photo"></span></label>
       <small class="note" id="photoNote"></small>
-      <label class="check"><input id="traffic" type="checkbox"><span data-i18n="traffic"></span></label>
+      <label class="check" hidden><input id="traffic" type="checkbox"><span data-i18n="traffic"></span></label>
       <div class="field"><span data-i18n="facade"></span>
         <div id="facade" class="seg" role="group">
           <button type="button" data-facade="plain" data-i18n="fac_plain"></button>
@@ -243,64 +242,11 @@
     <details><summary data-i18n="credits"></summary><p class="note" data-i18n="creditsText"></p></details>
   </section>
 
-  <div class="keep" id="keep" hidden>
-    <button type="button" id="saveShelf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9 12 13.500 21 9 12 4.500Z"/><path d="M3 14l9 4.500 9-4.500"/></svg><span data-i18n="saveShelf"></span></button>
-    <p class="note" id="saveSay" data-i18n="saveShelfNote"></p>
-  </div>
   <footer class="nav">
     <button type="button" id="prev" data-i18n="back"></button>
     <button type="button" id="next" class="primary"></button>
   </footer>
 </aside>
-
-<div id="shelf" class="shelf" hidden>
-  <header><h1 data-i18n="shelf"></h1><button type="button" id="shelfClose" data-i18n-title="close">×</button></header>
-  <div id="shelfEmpty" class="shelfEmpty"><p data-i18n="shelfEmpty"></p></div>
-  <ul id="shelfList" class="shelfList"></ul>
-  <button type="button" id="shelfNew" class="primary" data-i18n="shelfNew"></button>
-</div>
-
-<div id="live" class="live" hidden>
-  <div id="liveView"></div>
-  <div class="liveTop">
-    <button type="button" id="liveBack" class="pill round" data-i18n-title="shelf">‹</button>
-    <div class="pill title"><b id="liveName"></b><span id="liveScale"></span></div>
-    <button type="button" id="liveMore" class="pill round" data-i18n-title="liveSettings">⋯</button>
-  </div>
-  <div class="liveChips"><button type="button" id="liveClock" class="pill"></button><span id="liveWeather" class="pill" hidden></span></div>
-  <ul id="liveSources" class="liveSources"></ul>
-  <div id="liveCard" class="liveCard" hidden></div>
-  <p id="arSay" class="pill arSay" hidden></p>
-  <div class="liveBar">
-    <button type="button" id="liveAR" data-i18n="arButton"></button>
-    <button type="button" id="livePrint" class="primary" data-i18n="printButton"></button>
-  </div>
-  <div id="liveTime" class="liveSheet" hidden>
-    <h2 data-i18n="timeTitle"></h2>
-    <input id="timeRange" type="range" min="0" max="1439" step="5">
-    <p class="note" id="timeSun"></p>
-    <div class="row"><button type="button" id="timeNow" class="primary" data-i18n="timeNow"></button><button type="button" data-close data-i18n="close"></button></div>
-  </div>
-  <div id="livePrintSheet" class="liveSheet" hidden>
-    <h2 data-i18n="printTitle"></h2>
-    <p id="printFor" class="ready"></p>
-    <p class="note" data-i18n="printNote"></p>
-    <div class="row"><button type="button" data-fmt="colour" class="primary" data-i18n="printColour"></button><button type="button" data-fmt="solid" data-i18n="printSolid"></button></div>
-    <p class="note" id="printSay"></p>
-    <button type="button" data-close data-i18n="close"></button>
-  </div>
-  <div id="liveMenu" class="liveSheet" hidden>
-    <h2 data-i18n="liveSettings"></h2>
-    <label class="check"><input type="checkbox" data-on="planes"><span><b data-i18n="on_planes"></b><small data-i18n="on_planesNote"></small></span></label>
-    <label class="check"><input type="checkbox" data-on="transit"><span><b data-i18n="on_transit"></b><small data-i18n="on_transitNote"></small></span></label>
-    <label class="check"><input type="checkbox" data-on="boats"><span><b data-i18n="on_boats"></b><small data-i18n="on_boatsNote"></small></span></label>
-    <label class="check"><input type="checkbox" data-on="traffic"><span><b data-i18n="on_traffic"></b><small data-i18n="on_trafficNote"></small></span></label>
-    <label class="check"><input type="checkbox" data-on="weather"><span><b data-i18n="on_weather"></b><small data-i18n="on_weatherNote"></small></span></label>
-    <details><summary data-i18n="aisTitle"></summary><p class="note" data-i18n="aisNote"></p><input id="aisUrl" type="url" placeholder="wss://…workers.dev" autocapitalize="off" autocomplete="off"></details>
-    <div class="row"><button type="button" id="liveRename" data-i18n="rename"></button><button type="button" id="liveDelete" class="danger" data-i18n="delete"></button></div>
-    <button type="button" data-close data-i18n="close"></button>
-  </div>
-</div>
 
 <script type="module" src="src/main.js"></script>
 </body>

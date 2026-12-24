@@ -146,7 +146,7 @@ export function parseOsm(elements, toXY) {
   const out = {
     buildings: [], parts: [], roads: [], roadAreas: [], footLines: [], footAreas: [], rails: [],
     lakes: [], riverAreas: [], riverLines: [], green: [], coast: [], trees: [], treeRows: [], parkings: [],
-    crossings: [], fountains: [], urban: [], furniture: [], piers: [], barriers: [], gates: [], ferries: [],
+    crossings: [], fountains: [], urban: [], furniture: [], piers: [], barriers: [], gates: [], ferries: [], benches: [], stops: [],
   };
   const proj = (g) => g.map((p) => toXY(p.lon, p.lat));
   const ringsOf = (el) => {
@@ -179,6 +179,8 @@ export function parseOsm(elements, toXY) {
       const kind = t.highway === 'street_lamp' ? 'lamp' : t.barrier === 'bollard' ? 'bollard' : t.highway === 'traffic_signals' ? 'signal'
         : t.highway === 'stop' || t.highway === 'give_way' || t.traffic_sign ? 'sign' : t.highway === 'bus_stop' || (t.public_transport === 'platform' && t.bus === 'yes') ? 'stop'
           : t.railway === 'subway_entrance' ? 'metro' : null;
+      if (t.amenity === 'bench') out.benches.push({ p: toXY(el.lon, el.lat), dir: parseFloat(t.direction) });
+      if (/^(station|halt|tram_stop|stop)$/.test(t.railway || '') || t.public_transport === 'stop_position') out.stops.push({ p: toXY(el.lon, el.lat), name: t.name || '', tram: t.railway === 'tram_stop' || t.tram === 'yes' });
       if (kind) out.furniture.push({ kind, p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       else if (t.amenity === 'fountain') out.fountains.push({ p: toXY(el.lon, el.lat), id: el.id, name: t.name });
       continue;
@@ -241,7 +243,7 @@ export function parseOsm(elements, toXY) {
       }
       const kerb = cls[2] === 1 && t.sidewalk !== 'no' && t.sidewalk !== 'none' && t.sidewalk !== 'separate';
       out.roads.push({ line: proj(el.geometry), width: w, rank: cls[1], kerb, id: el.id, cls: t.highway, lanes: parseInt(t.lanes, 10) || 0,
-        oneway: t.oneway === 'yes' || t.junction === 'roundabout', name: t.name || '', widthKnown, park: { left: parkingTag(t, 'left'), right: parkingTag(t, 'right') } });
+        oneway: t.oneway === 'yes' || t.junction === 'roundabout', name: t.name || '', lit: t.lit === 'no' ? 0 : t.lit ? 1 : -1, widthKnown, park: { left: parkingTag(t, 'left'), right: parkingTag(t, 'right') } });
       continue;
     }
     if (t.waterway && WATERWAYS[t.waterway] && el.type === 'way' && el.geometry) {
@@ -321,6 +323,11 @@ const STONE_TYPES = new Set(['church', 'cathedral', 'chapel', 'civic', 'public',
 // Plaster tones of an ordinary street, picked per building so neighbours differ.
 // Unknown walls stay close to neutral, like the card of an architect's model: three quiet plasters.
 const PLASTER = ['#efe0c0', '#e3c79a', '#efe0c0', '#d2ab7e', '#e3c79a'];
+
+// What nobody would mistake for a block of flats: its walls are left as they are, without storey lines or windows.
+const PLAIN_TYPES = new Set(['church', 'cathedral', 'chapel', 'basilica', 'castle', 'monastery', 'temple', 'mosque', 'synagogue', 'shrine', 'religious', 'tower', 'bell_tower', 'campanile',
+  'ruins', 'city_gate', 'gatehouse', 'triumphal_arch', 'monument', 'palace', 'fort', 'fortress', 'bunker', 'bridge', 'stadium', 'grandstand', 'train_station', 'hangar', 'silo', 'water_tower', 'lighthouse', 'windmill', 'obelisk']);
+export const isMonument = (t) => PLAIN_TYPES.has(t.building) || PLAIN_TYPES.has(t['building:part']) || !!t.historic || !!t.heritage || t.amenity === 'place_of_worship' || t.tourism === 'attraction' || t.man_made === 'tower';
 
 /** Heights in metres, roof description and the colours this building would like. */
 export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, look = null) {

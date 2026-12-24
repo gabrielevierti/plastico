@@ -340,7 +340,7 @@ export function boatSolids(M, kind, len, thin) {
  * Returns { solids: [dark things, signs in colour], pits: holes for the stairs, count }.
  */
 export function streetFurniture(M, { items, roads, s, fine, ground, baseMm, free }) {
-  const solids = [[], []], pits = [];
+  const solids = [[], []], pits = [], lamps = [];
   const pw = Math.max(0.25 * s, 0.8 * fine);            // the thinnest pole that prints
   const plate = Math.max(0.06 * s, 0.45 * fine);
   const ok = free(items.map((i) => i.p));
@@ -367,6 +367,7 @@ export function streetFurniture(M, { items, roads, s, fine, ground, baseMm, free
         const h = Math.min(16, Math.max(8 * s, pw * 4));
         pole(h);
         solids[0].push(box(it.p, u, 0, side * pw * 1.1, pw * 0.55, pw * 1.6, g + h - pw * 0.7, g + h));       // the arm, out over the street
+        lamps.push({ x: it.p[0], y: it.p[1], hx: it.p[0] - u[1] * side * pw * 2.2, hy: it.p[1] + u[0] * side * pw * 2.2, top: g + h });
         break;
       }
       case 'bollard': pole(Math.max(0.9 * s, pw * 1.1)); break;
@@ -403,7 +404,7 @@ export function streetFurniture(M, { items, roads, s, fine, ground, baseMm, free
     }
     count++;
   });
-  return { solids, pits, count };
+  return { solids, pits, count, lamps };
 }
 
 // ---------------------------------------------------------------------------------
