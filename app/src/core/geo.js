@@ -172,8 +172,9 @@ export function pointInRing(p, ring) {
  */
 export function groundUnderHouses(elev, nx, ny, built, cellM, limit = 26) {
   const n = nx * ny;
-  // a roof is seen well beyond its walls: the survey has thirty-metre cells
-  const R = Math.max(1, Math.round(38 / cellM)), near = new Uint8Array(n), row = new Int32Array(Math.max(nx, ny) + 1);
+  // a roof is seen well beyond its walls: the survey has thirty-metre cells and its radar looks sideways, so that
+  // in a street between houses it never reaches the ground. Only land a good way from any house is believed.
+  const R = Math.max(1, Math.round(90 / cellM)), near = new Uint8Array(n), row = new Int32Array(Math.max(nx, ny) + 1);
   for (let pass = 0; pass < 2; pass++) {
     const src = pass ? Uint8Array.from(near) : built, len = pass ? ny : nx, lines = pass ? nx : ny, step = pass ? nx : 1, jump = pass ? 1 : nx;
     for (let l = 0; l < lines; l++) {
@@ -186,7 +187,7 @@ export function groundUnderHouses(elev, nx, ny, built, cellM, limit = 26) {
   const few = open < n * 0.02, seen = few ? Float32Array.from(elev).sort() : Float32Array.from(elev).filter((_, i) => !near[i]).sort();
   const range = few ? (seen[Math.floor(n * 0.5)] - seen[Math.floor(n * 0.02)]) * 2 : seen[Math.floor(seen.length * 0.98)] - seen[Math.floor(seen.length * 0.02)];
   if (!(range <= limit)) return -1;
-  if (open === n) { blur(elev, nx, ny, Math.round(30 / cellM)); return range; }
+  if (open === n) { blur(elev, nx, ny, Math.round(45 / cellM)); return range; }
   if (few) { elev.fill(seen[Math.floor(n * 0.1)]); return range; }      // houses everywhere: the lowest tenth of what the survey saw is the nearest thing to the ground
   // push: ever coarser pictures of the open land...
   const levels = [{ nx, ny, v: Float32Array.from(elev, (e, i) => (near[i] ? 0 : e)), w: Float32Array.from(near, (b) => (b ? 0 : 1)) }];
@@ -206,7 +207,7 @@ export function groundUnderHouses(elev, nx, ny, built, cellM, limit = 26) {
     }
   }
   elev.set(levels[0].v);
-  blur(elev, nx, ny, Math.round(30 / cellM));
+  blur(elev, nx, ny, Math.round(45 / cellM));
   return range;
 }
 function blur(d, nx, ny, r) {

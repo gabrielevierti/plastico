@@ -3,7 +3,7 @@
 // and no two parts share volume.
 
 import { makeProjection, HeightGrid, simplifyLine, smoothLine, lineLength, orientedBox, quantile, signedArea, cleanRing, groundUnderHouses, paintRings } from './geo.js';
-import { parseOsm, stitch, buildingInfo, nearestColor, hash, isMonument } from './osm.js';
+import { parseOsm, stitch, buildingInfo, nearestColor, hash, isMonument, isCastle } from './osm.js';
 import { planStreets, lotBays, pavedWidth, measureLine, along } from './streets.js';
 import { vegetation, roofLook, coarser, leanOf, findCars, placeTones, lift, mainColours } from './aerial.js';
 import { seaPolygons } from './coast.js';
@@ -13,7 +13,7 @@ export const DEFAULTS = {
   widthMm: 180,          // print size along the east-west side
   baseMm: 2,             // solid base under the lowest point
   zExag: 1.5,            // vertical exaggeration of the terrain
-  small: false,          // cars, street furniture and moored boats
+  small: false,          // cars and moored boats
   buildingScale: 1,      // extra factor on building heights
   levelHeightM: 3,       // metres per storey when only levels are known
   minFeatureMm: 1,       // footprints thinner than this are not printed as they are
@@ -50,7 +50,7 @@ export const DEFAULTS = {
     barriers: { on: true, colors: ['#74797a', '#cfc8ba', '#6f8258'] },
     ferries: { on: true, colors: ['#eef3f1'] },
     vehicles: { on: true, colors: ['#e6e5e1', '#8d9093', '#45484c', '#9c3b33', '#3c5a78'] },
-    furniture: { on: false, colors: ['#5a5d60', '#9c4a3c'] },
+    furniture: { on: true, colors: ['#5a5d60', '#9c4a3c'] },
     boats: { on: false, colors: ['#ecebe6', '#a88d70'] },
   },
 };
@@ -79,7 +79,7 @@ export function detailFor(s, fine = 1, detail = 0) {
     roofDetails: z >= 0.3,  // parapets, rooftop volumes, chimneys
     windows: z >= 0.33,     // window openings
     facade: z >= 0.42,      // cornices, balconies, front doors
-    furniture: s / fine >= 0.9,   // only where a pole can be close to its true size   // lamp posts, bollards, signs, traffic lights, underground entrances
+    furniture: z >= 0.8,    // lamp posts, bollards, signs, traffic lights, underground entrances: where a pole is not too far from its true size
     vehicles: z >= 0.45,
     barriers: z >= 0.4,     // fences, walls, hedges and gates
     boats: z >= 0.1,
@@ -278,7 +278,7 @@ export function buildModel(M, input, progress = () => {}) {
   P.minFeatureMm *= fine < 1 ? Math.max(0.4, fine * 0.8) : fine;
   P.minRoadMm *= fine;
   const lod = detailFor(s, fine, P.detail);
-  if (!P.small) lod.vehicles = lod.furniture = lod.boats = false;      // cars, lamp posts and moored boats are too small for a model of a town: only when asked for by name
+  if (!P.small) lod.vehicles = lod.boats = false;      // cars and moored boats are too small for a model of a town: only when asked for by name
   let levelled = false;
   const pick = (id, ideal) => nearestColor(L[id].colors, ideal);
   // The steps between layers are set for a street seen close. Further away the same step would be a trench or a cliff:
@@ -326,6 +326,7 @@ export function buildModel(M, input, progress = () => {}) {
   const zSky = zTop + 400;
   const rect = { xmin: -W / 2, ymin: -H / 2, xmax: W / 2, ymax: H / 2 };
   const prism = (xs, z0, z1) => xs.extrude(z1 - z0).translate(0, 0, z0);
+  const snap = (z) => Math.round(z * 4096) / 4096;
 
   // ---- the streets as they are used: lanes, rows of parked cars, bays -----------
   const mpp = photo ? proj.widthM / photo.nx : 1;
@@ -553,6 +554,7 @@ export function buildModel(M, input, progress = () => {}) {
         const mine = parts.filter((p, i) => centres[i][0] > bb.min[0] && centres[i][0] < bb.max[0] && centres[i][1] > bb.min[1] && centres[i][1] < bb.max[1]);
         if (!mine.length) { kept.push(b); continue; }
         if (isMonument(b.tags)) for (const p of mine) p.plain = true;
+        if (isCastle(b.tags)) for (const p of mine) p.castle = true;
         const covered = unionAreas(mine);
         const a = xs.area();
         if (!(a > 0) || xs.intersect(covered).area() / a < 0.3) { kept.push(b); continue; }
@@ -719,7 +721,14 @@ export function buildModel(M, input, progress = () => {}) {
     let kerbs = null;
     if (lod.kerbs) {
       const kerbRoads = strokeAll(roads.filter((f) => f.kerb), (f) => f.w);
-      if (kerbRoads) kerbs = join(kerbRoads, bayXS).offset(Math.max(2.2 * s, 0.5), 'Round');
+      if (kerbRoads) {
+        kerbs = join(kerbRoads, bayXS).offset(Math.max(2.2 * s, 0.5), 'Round');
+        // in a street of houses the pavement runs from the kerb to the walls: no strip of bare ground is left between them
+        if (bXS && !empty(bXS)) {
+          const reach = Math.max(7 * s, 1.1), fronts = kerbRoads.offset(reach, 'Round').intersect(bXS.offset(reach, 'Miter', 2)), lawns = unionAreas(feats.green.filter((f) => !f.photo));
+          kerbs = join(kerbs, lawns ? fronts.subtract(lawns) : fronts);
+        }
+      }
     }
     const footLines = feats.footLines.map((f) => {
       const w = f.width * s;
@@ -972,9 +981,13 @@ export function buildModel(M, input, progress = () => {}) {
       const areaHere = xs.area() / (s * s);
       const info = b.info;
       // On a slope a building must still stand clear of the ground on its uphill side.
-      const top = Math.max(ground + info.h * hScale, gMax + 0.55 * info.h * hScale);
+      // Heights on a fine grid that both precisions hold exactly: two neighbours then stand either at the very same height or
+      // clearly apart. A hair's difference would be closed by the union of their walls, and one of the roofs left loose.
+      const top = snap(Math.max(ground + info.h * hScale, gMax + 0.55 * info.h * hScale));
       if (top - ground < 0.3) continue;
-      const bottom = info.min > 0 ? ground + info.min * hScale : Math.max(0.2, gMin - P.embedMm);
+      // a part that starts above the ground stands on another: it reaches a little into it, below the lip of its flat roof,
+      // or it would hover over the sunken deck
+      const bottom = info.min > 0 ? snap(ground + info.min * hScale - 0.62) : Math.max(0.2, gMin - P.embedMm);
       const wallK = pick('buildings', info.wall);
       const wallList = walls[wallK];
       const roofList = roofsOn ? tops[roofKind(info)] : wallList;
@@ -993,17 +1006,17 @@ export function buildModel(M, input, progress = () => {}) {
           if (rh >= 0.2) {
             const simple = xs.area() / (4 * box.a * box.b) > 0.85;
             if (simple) {
-              const shape = roofSolid(M, info.shape, box, top - rh, top, info.across);
+              const eaves = snap(top - rh), shape = roofSolid(M, info.shape, box, eaves, top, info.across);
               if (shape) {
-                const roof = shape.intersect(prism(xs, top - rh, top));
-                if (!roof.isEmpty()) { roofList.push(roof); wallTop = top - rh; shapedRoof = true; }
+                const roof = shape.intersect(prism(xs, eaves, top));
+                if (!roof.isEmpty()) { roofList.push(roof); wallTop = eaves; shapedRoof = true; }
               }
             } else if (PITCHED.has(info.shape)) {
               // Any outline, courtyards included: the outline shrinks as it rises, with sloping faces between the levels.
               // an irregular outline gets a slope along its eaves and a level top: a full hip would be a tangle of ridges and valleys
               const run = Math.min(inr, Math.max(0.42 * inr, 2.2 * s, 0.6 * fine)); rh = Math.max(0.2, rh * run / inr);
-              const pieces = hipRoof(M, xs, top - rh, rh, run, 1);
-              if (pieces.length) { roofList.push(...pieces); wallTop = Math.fround(top - rh); shapedRoof = true; }
+              const eaves = snap(top - rh), pieces = hipRoof(M, xs, eaves, top - eaves, run, 1);
+              if (pieces.length) { roofList.push(...pieces); wallTop = eaves; shapedRoof = true; }
             }
           }
         }
@@ -1013,11 +1026,12 @@ export function buildModel(M, input, progress = () => {}) {
         // the boxes that really sit up there (stairs, lifts, plant).
         const deck = details ? xs.offset(-0.5, 'Miter') : null;
         if (deck && !deck.isEmpty() && deck.area() > xs.area() * 0.35) {
-          roofList.push(prism(deck, top - 0.6, top - 0.2));
-          wallList.push(prism(xs.subtract(deck), top - 0.6, top));
-          wallTop = top - 0.6;
+          const lip = snap(top - 0.6);
+          roofList.push(prism(deck, lip, snap(top - 0.2)));
+          wallList.push(prism(xs.subtract(deck), lip, top));
+          wallTop = lip;
           const db = deck.bounds(), areaM2 = xs.area() / (s * s);
-          const want = areaM2 > 250 && info.h >= 12 ? 1 : 0;        // the lift head every tall flat roof has; nothing else is made up
+          const want = P.small && areaM2 > 250 && info.h >= 12 ? 1 : 0;        // a lift head on a tall flat roof is a guess at where it stands: only when asked for by name
           if (want) {
             const cand = [];
             for (let k = 0; k < 22; k++) cand.push([db.min[0] + (0.15 + 0.7 * hash(b.id * 13 + k * 7)) * (db.max[0] - db.min[0]), db.min[1] + (0.15 + 0.7 * hash(b.id * 29 + k * 11)) * (db.max[1] - db.min[1])]);
@@ -1039,8 +1053,27 @@ export function buildModel(M, input, progress = () => {}) {
           }
         } else {
           const cap = Math.min(0.4, Math.max(resin ? 0.1 : 0.16, (top - bottom) * 0.12));      // the colour of the roof, not a hat
-          roofList.push(prism(xs, top - cap, top));
-          wallTop = top - cap;
+          wallTop = snap(top - cap);
+          roofList.push(prism(xs, wallTop, top));
+        }
+      }
+      if ((b.castle || isCastle(b.tags)) && !shapedRoof && details && top - bottom > 1.2) {
+        // battlements: what tells a castle from a block of flats. Merlons along every wall top, as wide as they can be printed.
+        const mw = Math.max(1.5 * s, 0.9 * fine), gap = Math.max(1.0 * s, 0.75 * fine), mh = Math.max(1.5 * hScale, 0.7 * fine), mt = Math.max(0.8 * s, 0.6 * fine), teeth = [];
+        for (const ring of xs.toPolygons()) {
+          const n = ring.length; let len = 0; for (let i = 0; i < n; i++) { const a = ring[i], c = ring[(i + 1) % n]; len += Math.hypot(c[0] - a[0], c[1] - a[1]); }
+          const count = Math.floor(len / (mw + gap)); if (count < 4) continue;
+          const pitch = len / count; let next = pitch / 2, acc = 0;
+          for (let i = 0; i < n && teeth.length < 4000; i++) {
+            const a = ring[i], c = ring[(i + 1) % n], l = Math.hypot(c[0] - a[0], c[1] - a[1]); if (!(l > 0)) continue;
+            const ux = (c[0] - a[0]) / l, uy = (c[1] - a[1]) / l;
+            while (next <= acc + l) { const d = next - acc; teeth.push(M.Manifold.cube([pitch * mw / (mw + gap), mt * 2.6, mh + 0.05], true).rotate(0, 0, Math.atan2(uy, ux) * 180 / Math.PI).translate(a[0] + ux * d, a[1] + uy * d, top + mh / 2 - 0.025)); next += pitch; }
+            acc += l;
+          }
+        }
+        if (teeth.length) {
+          const rim = xs.subtract(xs.offset(-mt, 'Miter', 2)), made = M.Manifold.union(teeth).intersect(prism(rim, top - 0.05, top + mh));
+          if (!made.isEmpty()) { wallList.push(made); stats.merlons = (stats.merlons || 0) + teeth.length; }
         }
       }
       if (wallTop - bottom > 0.01) wallList.push(prism(xs, bottom, wallTop));

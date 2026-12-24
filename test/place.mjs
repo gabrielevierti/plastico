@@ -15,6 +15,6 @@ for (const [name, at, size, least] of [['quarter, 600 m', [24.9445, 60.1705], 60
   const r = buildModel(M, { ...scene(at, size), params: { widthMm: 180 } }), i = r.info;
   ok(i.buildings >= least && i.trees > 5, `${name}: ${i.buildings} buildings, ${i.trees} trees, 1:${Math.round(i.scale)}`);
   ok(r.layers.every(closed), `${name}: all ${r.layers.length} parts are closed solids`);
-  ok(i.vehicles === 0 && !r.layers.some((l) => ['vehicles', 'boats', 'furniture'].includes(l.id)), `${name}: nothing invented`);
+  ok(i.vehicles === 0 && !r.layers.some((l) => ['vehicles', 'boats'].includes(l.id)), `${name}: nothing invented`);
 }
 process.exit(bad ? 1 : 0);

@@ -1,5 +1,5 @@
 // A town on level land: no hills where there are only roofs, monuments left plain, nothing hanging in the air,
-// tram tracks in their own strip, and no cars or lamp posts unless asked for.
+// tram tracks in their own strip, battlements on castles, pavements up to the house fronts, and no cars.
 import Module from '../app/vendor/manifold/manifold.js';
 import { buildModel } from '../app/src/core/build.js';
 import { groundUnderHouses, paintRings } from '../app/src/core/geo.js';
@@ -19,6 +19,13 @@ console.log('the ground under the houses');
   let lo = Infinity, hi = -Infinity; for (const v of flat) { if (v < lo) lo = v; if (v > hi) hi = v; }
   ok(before > 160 && got >= 0 && hi - lo < 4.5, `a 45 m roof on level land is no hill: ${(hi - lo).toFixed(1)} m of relief left`);
   ok(Math.abs(flat[150 * n + 280] - flat[150 * n + 20] - 2.1) < 1.2, 'the true fall of the land is kept');
+  // a dense quarter beside a park, as the survey sees it: roofs and the streets between them all 15 m too high
+  const town = new Float32Array(n * n).fill(120), blocks = new Uint8Array(n * n), rings = [];
+  for (let by = 0; by < 6; by++) for (let bx = 0; bx < 3; bx++) rings.push([[bx * 100 + 10, by * 100 + 10], [bx * 100 + 90, by * 100 + 10], [bx * 100 + 90, by * 100 + 90], [bx * 100 + 10, by * 100 + 90]]);
+  paintRings(blocks, n, n, 0, 0, 600, 600, rings);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) town[j * n + i] += 15 * Math.max(0, Math.min(1, (320 - i * cell) / 40));
+  const was = town[150 * n + 20] - town[150 * n + 280]; groundUnderHouses(town, n, n, blocks, cell);
+  ok(was > 14 && Math.abs(town[150 * n + 20] - town[150 * n + 280]) < 1.5, `a quarter that the survey shows ${was.toFixed(0)} m above its park lies level with it (${Math.abs(town[150 * n + 20] - town[150 * n + 280]).toFixed(1)} m)`);
   const hill = new Float32Array(n * n); for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) hill[j * n + i] = 200 + 90 * Math.exp(-((i - 150) ** 2 + (j - 150) ** 2) / 9000);
   const top = hill[150 * n + 150];
   ok(groundUnderHouses(hill, n, n, built, cell) === -1 && hill[150 * n + 150] === top, 'a town on a hill keeps its hill');
@@ -68,11 +75,23 @@ console.log('a tramway through a park');
   ok(r.layers.some((l) => l.id === 'rails'), 'and the rails are still there');
 }
 
-console.log('no small things');
+console.log('a castle');
 {
-  const els = [way(1, { building: 'apartments', 'building:levels': '5' }, box(-60, 20, 50, 30)), way(2, { highway: 'residential', 'parking:both': 'parallel' }, [[-190, 0], [190, 0]]), { type: 'node', id: 9, ...ll(0, 6), tags: { highway: 'street_lamp' } }];
-  const r = make(els, { traffic: true, layers: { vehicles: { on: true }, furniture: { on: true } } });
-  ok(!r.layers.some((l) => ['vehicles', 'furniture', 'boats'].includes(l.id)), 'cars, lamp posts and boats are not part of the model');
+  const fort = (kind) => [way(1, { building: kind, height: '18' }, box(-60, -40, 120, 80)), way(2, { 'building:part': 'yes', height: '30' }, box(-60, -40, 26, 26)), way(5, { highway: 'residential' }, [[-190, -90], [190, -90]])];
+  const castle = make(fort('castle'), { detail: 2 }), block = make(fort('apartments'), { detail: 2 });
+  ok(castle.info.merlons > 40 && !(block.info.merlons > 0), `its walls and its tower end in battlements (${castle.info.merlons} merlons); a block of flats has none`);
+  const top = (r) => span(r, 'buildings')[1];
+  ok(top(castle) > top(block) + 0.3, `and they stand ${(top(castle) - top(block)).toFixed(2)} mm above the wall top`);
+}
+
+console.log('streets');
+{
+  const els = [way(1, { building: 'apartments', 'building:levels': '5' }, box(-60, 9, 50, 30)), way(2, { highway: 'residential', 'parking:both': 'parallel' }, [[-190, 0], [190, 0]]), { type: 'node', id: 9, ...ll(0, 0), tags: { highway: 'traffic_signals' } }, { type: 'node', id: 10, ...ll(60, 6), tags: { highway: 'street_lamp' } }];
+  const r = make(els, { detail: 2, traffic: true, layers: { vehicles: { on: true }, boats: { on: true } } });
+  ok(!r.layers.some((l) => ['vehicles', 'boats'].includes(l.id)), 'cars and boats are not part of the model');
+  ok(r.layers.some((l) => l.id === 'furniture') && r.info.furniture >= 1, `traffic lights and lamps stand where the map has them (${r.info.furniture})`);
+  const lone = make([els[1]], { detail: 2 }), area = (m) => { let a = 0; for (const l of m.layers) if (l.id === 'paths') for (let i = 0; i < l.indices.length; i += 3) { const p = (k) => [l.positions[l.indices[i + k] * 3], l.positions[l.indices[i + k] * 3 + 1], l.positions[l.indices[i + k] * 3 + 2]], A = p(0), B = p(1), C = p(2); if (Math.abs(A[2] - B[2]) < 1e-4 && Math.abs(A[2] - C[2]) < 1e-4) a += Math.abs((B[0] - A[0]) * (C[1] - A[1]) - (C[0] - A[0]) * (B[1] - A[1])) / 2; } return a; };
+  ok(area(r) > area(lone) + 20, `in front of the houses the pavement reaches the walls (${Math.round(area(r) - area(lone))} mm² more than on the open road)`);
 }
 console.log(bad ? `\n${bad} checks failed` : '\nall checks passed');
 process.exit(bad ? 1 : 0);

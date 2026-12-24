@@ -329,6 +329,10 @@ const PLAIN_TYPES = new Set(['church', 'cathedral', 'chapel', 'basilica', 'castl
   'ruins', 'city_gate', 'gatehouse', 'triumphal_arch', 'monument', 'palace', 'fort', 'fortress', 'bunker', 'bridge', 'stadium', 'grandstand', 'train_station', 'hangar', 'silo', 'water_tower', 'lighthouse', 'windmill', 'obelisk']);
 export const isMonument = (t) => PLAIN_TYPES.has(t.building) || PLAIN_TYPES.has(t['building:part']) || !!t.historic || !!t.heritage || t.amenity === 'place_of_worship' || t.tourism === 'attraction' || t.man_made === 'tower';
 
+const CASTLE_TYPES = new Set(['castle', 'fort', 'fortress', 'city_gate', 'gatehouse', 'bastion']);
+/** A castle, a fort, a town gate: what has battlements along its walls. */
+export const isCastle = (t) => CASTLE_TYPES.has(t.building) || CASTLE_TYPES.has(t['building:part']) || /^(castle|fort|city_gate|citywalls|fortification)$/.test(t.historic || '') || !!t.castle_type || t['tower:type'] === 'defensive';
+
 /** Heights in metres, roof description and the colours this building would like. */
 export function buildingInfo(b, levelHeight = 3, guessRoofs = true, areaM2 = 0, look = null) {
   const tags = b.tags;

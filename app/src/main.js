@@ -16,7 +16,7 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const svgEl = (tag, attrs = {}) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const k of Object.keys(attrs)) e.setAttribute(k, attrs[k]); return e; };
 const QUERY = new URLSearchParams(location.search);
 const WIDEST = 400;
-const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'ferries'];
+const UI_LAYERS = ['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'rivers', 'sea', 'urban', 'barriers', 'furniture', 'ferries'];
 const CITY_ONLY = new Set(['buildings', 'roofs', 'trees', 'vehicles', 'barriers', 'markings', 'furniture', 'boats']);
 const NEEDS = { trees: ['trees', 0.2], markings: ['markings', 0.33], vehicles: ['vehicles', 0.45], barriers: ['barriers', 0.4], furniture: ['furniture', 0.9], boats: ['boats', 0.1] };
 const HINTS = new Set(['terrain', 'buildings', 'roofs', 'roads', 'markings', 'paths', 'rails', 'green', 'trees', 'water', 'urban', 'vehicles', 'barriers', 'furniture', 'boats', 'ferries']);
@@ -592,7 +592,7 @@ function updateSize() {
   $('nozzleField').hidden = state.params.printer !== 'fdm';
   const D = state.params.detail;
   $('detailOut').textContent = t('detail_' + (D < 0 ? 'm' + -D : D));
-  const lodD = lodNow(), seen = state.tier === 'city' ? ['kerbs', 'trees', 'roofDetails', 'markings', 'barriers', 'furniture', 'vehicles'].filter((k) => lodD[k] && (state.params.layers[{ kerbs: 'paths', roofDetails: 'roofs' }[k] || k] || { on: true }).on) : [];
+  const lodD = lodNow(), seen = state.tier === 'city' ? ['kerbs', 'trees', 'roofDetails', 'markings', 'barriers', 'furniture'].filter((k) => lodD[k] && (state.params.layers[{ kerbs: 'paths', roofDetails: 'roofs' }[k] || k] || { on: true }).on) : [];
   $('detailNote').textContent = seen.length ? t('detailOn', { list: seen.map((k) => t('lod_' + k)).join(', ') }) : t('detailNone');
   for (const b of document.querySelectorAll('#waterTop button')) b.setAttribute('aria-pressed', String((b.dataset.water === 'waves') === state.params.waves));
   renderAdvice();
@@ -1104,6 +1104,7 @@ function init() {
   });
   if (QUERY.get('detail')) { state.params.detail = Math.max(-2, Math.min(2, Number(QUERY.get('detail')))); $('detail').value = state.params.detail; }
   if (QUERY.get('facade')) state.params.facade = QUERY.get('facade');
+  if (state.params.facade === 'windows') state.params.facade = 'floors';      // windows nobody has counted are not drawn any more
   if (QUERY.has('waves')) state.params.waves = true;
   for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
   table = new SketchTable($('table'));
