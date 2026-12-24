@@ -42,6 +42,7 @@ app/vendor/           librerie incluse (three, MapLibre, manifold-3d, fflate)
 assets/               font, icona, stile condiviso
 test/run.mjs          controlli automatici
 tools/                script per rifare il modello e le immagini della presentazione
+ios/                  progetto Xcode dell'app per iPhone e iPad
 ```
 
 ### I tre passi
@@ -59,6 +60,32 @@ Lo stencil (`app/src/stencil.js`) accetta un contorno su fondo uniforme, una fig
 - riduce il modello se non entra nel piano, e avvisa se è troppo alto;
 - decide quanto possono essere sottili i dettagli (ugello da 0,2, 0,4 o 0,6 mm, oppure resina);
 - prepara il formato giusto: 3MF con stampante, processo e filamento già scelti, oppure un STL unico e chiuso per la resina. Il G-code resta da fare nello slicer («Affetta»).
+
+### I miei plastici e la vista dal vivo
+
+«Salva ed esplora dal vivo» mette il plastico nello scaffale (`app/src/shelf.js`, IndexedDB: resta sul dispositivo) e lo apre nella vista dal vivo (`app/src/live.js`). Dallo scaffale ogni plastico si riapre, si rinomina, si elimina, si stampa o si appoggia sul tavolo in realtà aumentata.
+
+| Cosa | Da dove viene | Etichetta |
+|---|---|---|
+| Luce | Posizione del sole calcolata per luogo e ora; di notte le finestre si accendono. L'ora si può spostare | calcolata |
+| Meteo | Nuvole, pioggia, neve e vento di adesso, da [Open-Meteo](https://open-meteo.com) | dal vivo |
+| Aerei | [adsb.lol](https://adsb.lol), ogni 6 secondi, portati avanti lungo la rotta tra un dato e l'altro. Sopra il plastico sono al loro posto (la quota è compressa); oltre il bordo è vera solo la direzione | dal vivo |
+| Bus e tram | Le posizioni GTFS Realtime di Roma Mobilità e GTT Torino, dove il plastico è in quelle città | dal vivo |
+| Tram e treni altrove | Sui binari veri di OpenStreetMap, alla velocità in scala | simulati |
+| Battelli | Lungo le rotte `route=ferry`; navi vere collegando AISStream (sotto) | simulati, oppure dal vivo |
+| Auto | Sulle strade vere, a destra, alla velocità in scala, rispettando i sensi unici. Nessuno pubblica dove sono le auto vere | simulate |
+
+Toccando un mezzo compaiono volo, tipo, quota e velocità, oppure linea e vettura, e sempre da dove viene il dato. Ogni voce si spegne da «Cosa si muove». Niente di ciò che si muove finisce nel file di stampa.
+
+**Navi vere.** AISStream chiede una chiave e non accetta collegamenti diretti da una pagina. `tools/ais-relay` è un piccolo Worker di Cloudflare (piano gratuito) che custodisce la chiave: `npx wrangler secret put AIS_KEY`, `npx wrangler deploy`, poi si incolla l'indirizzo `wss://…` nelle impostazioni della vista dal vivo. Non è ancora stato provato con una chiave vera.
+
+**Realtà aumentata.** `app/src/core/usdz.js` scrive un USDZ a grandezza reale, alleggerito a circa 260.000 triangoli. Si apre con AR Quick Look: dall'app, o da Safari su iPhone e iPad. In AR il modello è fermo.
+
+### App per iPhone e iPad
+
+`ios/Plastico.xcodeproj` (Xcode 16 o successivo, iOS 17). L'app contiene le cartelle `app/` e `assets/` così come sono e le mostra da un indirizzo interno (`plastico://local/`): non carica nulla da un sito. Il codice Swift (`ios/Plastico/WebScreen.swift`) aggiunge ciò che una pagina non può fare: foglio di condivisione per i file esportati, AR Quick Look, e le richieste alle fonti dal vivo che non rispondono alle pagine web (adsb.lol, i feed di Roma e Torino).
+
+Per provarla: apri il progetto, scegli il tuo iPhone e premi Esegui. Squadra e identificativo (`it.gabrielevierti.plastico`) sono già impostati. **Il progetto è stato scritto senza poterlo compilare**: il file di progetto è stato controllato solo nella forma.
 
 ### Livello di dettaglio e stampante
 
@@ -133,9 +160,10 @@ node test/stencil.mjs
 node test/advice.mjs
 node test/store.mjs
 node test/shape.mjs
+node test/live.mjs
 ```
 
-Sette scene, dalla città intera all'angolo di strada: ogni pezzo è un solido chiuso, nessuna sovrapposizione, modello in un pezzo solo, cornice rotonda, fasce di quota, rotaie separate, laghi e fontane in piano, fianchi puliti, mura sottili conservate, modello a un filamento, file 3MF e STL coerenti. `detail.mjs` prova segnaletica, finestre e tetti su forme piccole (un incrocio a T, un muro, un edificio a L con cortile); `stencil.mjs` prova lo stencil su immagini sintetiche. `shape.mjs` controlla scalini, rotte, stampanti e file per ciascuna. Non serve `npm install`.
+Sette scene, dalla città intera all'angolo di strada: ogni pezzo è un solido chiuso, nessuna sovrapposizione, modello in un pezzo solo, cornice rotonda, fasce di quota, rotaie separate, laghi e fontane in piano, fianchi puliti, mura sottili conservate, modello a un filamento, file 3MF e STL coerenti. `detail.mjs` prova segnaletica, finestre e tetti su forme piccole (un incrocio a T, un muro, un edificio a L con cortile); `stencil.mjs` prova lo stencil su immagini sintetiche. `live.mjs` controlla posizione del sole, lettura dei feed, rete stradale e file per l'AR; `shape.mjs` controlla scalini, rotte, stampanti e file per ciascuna. Non serve `npm install`.
 
 ## Limiti noti
 

@@ -259,6 +259,16 @@ function sketchOf(feats, dem, W, H, s, P) {
     ferries: feats.ferries.slice(0, 40).map((f) => simplifyLine(f.line, W / 300).map(q)), rails: feats.rails.filter((f) => seen(f.line)).slice(0, 80).map((f) => simplifyLine(f.line, W / 350).map(q)),
     name: { water: named(feats.lakes), green: named(feats.green) }, count: { buildings: feats.buildings.length, trees: all.length, roads: feats.roads.length, rails: feats.rails.length } };
 }
+/** What the living view needs to move things about: the ground as a coarse grid, and the ways as lines. Never printed. */
+function liveOf(grid, W, H, roads, rails, ferries, rise, bbox) {
+  const n = 129, z = new Float32Array(n * n), q = (l) => simplifyLine(l, 0.03).map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]);
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) z[j * n + i] = grid.at(-W / 2 + i / (n - 1) * W, -H / 2 + j / (n - 1) * H);
+  const inside = (l) => { let a = 1e9, b = -1e9, c = 1e9, d = -1e9; for (const p of l) { a = Math.min(a, p[0]); b = Math.max(b, p[0]); c = Math.min(c, p[1]); d = Math.max(d, p[1]); } return b > -W / 2 && a < W / 2 && d > -H / 2 && c < H / 2; };
+  return { n, z, rise, bbox,
+    roads: roads.filter((f) => inside(f.line)).map((f) => ({ l: q(f.line), w: f.w, cls: f.cls, one: !!f.oneway, name: f.name || '' })),
+    rails: rails.filter((f) => inside(f.line)).map((f) => ({ l: q(f.line), kind: f.kind })),
+    ferries: ferries.filter((f) => inside(f.line)).map((f) => ({ l: q(f.line), name: f.name || '' })) };
+}
 const elevOf = (dem) => (u, v) => dem.data[Math.min(dem.ny - 1, Math.round(v * (dem.ny - 1))) * dem.nx + Math.min(dem.nx - 1, Math.round(u * (dem.nx - 1)))] || 0;
 
 export function buildModel(M, input, progress = () => {}) {
@@ -1431,6 +1441,7 @@ export function buildModel(M, input, progress = () => {}) {
       finest: { line: markXS ? Math.max(0.15 * s, 0.42 * fine) : 0, window: stats.windows ? Math.max(1.15 * s, resin ? 0.28 : 0.5 * Math.min(1, fine)) : 0, pole: stats.furniture ? Math.max(0.25 * s, 0.8 * fine) : 0, rail: tracksXS && lod.twoRails ? Math.max(0.12 * s, 0.42 * fine) : 0 },
       names: names.filter((n) => n.ring && n.ring.length > 2).map((n) => ({ name: n.name, kind: n.kind, ring: simplifyLine(n.ring, 0.1).map((p) => [Math.round(p[0] * 100) / 100, Math.round(p[1] * 100) / 100]) })),
       counts: Object.fromEntries(Object.entries(feats).map(([k, v]) => [k, v.length])),
+      live: liveOf(grid, W, H, roads, rails, feats.ferries, { roads: L.roads.raise || 0, rails: stepOf(0.4) }, input.bbox),
     },
     solids, // kept for tests; not transferable
   };

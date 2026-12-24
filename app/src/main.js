@@ -5,6 +5,8 @@ import { nearestColor } from './core/osm.js';
 import { printAdvice, widestFit, fitsBed } from './core/advice.js';
 import { FDM, RESIN, CUSTOM, printerBy } from './core/printers.js';
 import { SketchTable } from './sketch.js';
+import { initVivo } from './vivo.js';
+import { shareFile } from './bridge.js';
 import { loadOsm, saveOsm, forgetOsm, padded } from './store.js';
 import { write3mf, writeStl, writeStlZip, filamentPlan, gather } from './core/export.js';
 import { fetchOsm, fetchDem, fetchAerial, searchPlace, tierFor, LIMITS } from './data.js';
@@ -184,6 +186,7 @@ function goto(step) {
     markStale(40);
   }
   renderStatus();
+  renderExport();
 }
 function renderNav() {
   $('prev').disabled = state.step === 1;
@@ -1046,6 +1049,7 @@ function renderExport() {
   $('filaments2').hidden = fmt === 'solid';
   $('download').disabled = !ready;
   $('exportHelp').hidden = ready;
+  $('keep').hidden = !ready || state.step < 2;
   renderFilaments();
 }
 /** All the parts melted into one closed solid. Done aside, so that the page does not freeze. */
@@ -1057,37 +1061,36 @@ function joinParts(parts) {
     w.postMessage({ parts: parts.map((l) => ({ positions: l.positions, indices: l.indices })) });
   });
 }
+/** One model out as a file, for the chosen printer. Used by the Export step and by the saved models. */
+function exportModel(model, off, fmt, title, say) {
+  const name = ((title || '').trim() || 'plastico').replace(/[^\p{L}\p{N} ._-]+/gu, '-');
+  say(t('preparing'));
+  const parts = gather(model.layers.filter((l) => !off.has(l.id))), i = model.info, p = printerNow(), set = p.nozzles && p.nozzles[nozzleNow()];
+  setTimeout(async () => {
+    try {
+      if (fmt === 'solid') await save(writeStl(await joinParts(parts)), name + '.stl', 'model/stl');
+      else if (fmt === 'stl') await save(writeStlZip(parts), name + '-stl.zip', 'application/zip');
+      else {
+        const { bytes } = write3mf(parts, {
+          title: name, credits: 'Map data © OpenStreetMap contributors (ODbL). Elevation: Mapzen/Tilezen terrain tiles. Roofs and greenery traced from Esri World Imagery.',
+          description: `Plastico, 1:${Math.round(i.scale)}, ${i.widthMm.toFixed(0)} x ${i.heightMm.toFixed(0)} mm`,
+        }, { flavor: fmt, filamentColors: $('withColors').checked && !!set, profile: { bed: p.bed, nozzle: nozzleNow(), ...(set ? { printer: set[0], process: set[1], filament: set[2] } : {}) } });
+        await save(bytes, name + '.3mf', 'model/3mf');
+      }
+      say('');
+    } catch (err) { say(String(err.message || err)); }
+  }, 30);
+}
 function initExport() {
   for (const r of document.querySelectorAll('input[name="fmt"]')) r.addEventListener('change', renderExport);
   $('withColors').addEventListener('change', renderExport);
   $('download').addEventListener('click', () => {
     if (!state.model) return;
-    const fmt = document.querySelector('input[name="fmt"]:checked').value;
-    const name = ($('fileName').value.trim() || 'plastico').replace(/[^\p{L}\p{N} ._-]+/gu, '-');
-    $('exportStatus').textContent = t('preparing');
-    const parts = gather(state.model.layers.filter((l) => !state.params.layers[l.id] || state.params.layers[l.id].on)), i = state.model.info, p = printerNow(), set = p.nozzles && p.nozzles[nozzleNow()];
-    setTimeout(async () => {
-      try {
-        if (fmt === 'solid') save(writeStl(await joinParts(parts)), name + '.stl', 'model/stl');
-        else if (fmt === 'stl') save(writeStlZip(parts), name + '-stl.zip', 'application/zip');
-        else {
-          const { bytes } = write3mf(parts, {
-            title: name, credits: 'Map data © OpenStreetMap contributors (ODbL). Elevation: Mapzen/Tilezen terrain tiles. Roofs and greenery traced from Esri World Imagery.',
-            description: `Plastico, 1:${Math.round(i.scale)}, ${i.widthMm.toFixed(0)} x ${i.heightMm.toFixed(0)} mm`,
-          }, { flavor: fmt, filamentColors: $('withColors').checked && !!set, profile: { bed: p.bed, nozzle: nozzleNow(), ...(set ? { printer: set[0], process: set[1], filament: set[2] } : {}) } });
-          save(bytes, name + '.3mf', 'model/3mf');
-        }
-        $('exportStatus').textContent = '';
-      } catch (err) { $('exportStatus').textContent = String(err.message || err); }
-    }, 30);
+    const off = new Set(Object.entries(state.params.layers).filter(([, L]) => !L.on).map(([id]) => id));
+    exportModel(state.model, off, document.querySelector('input[name="fmt"]:checked').value, $('fileName').value, (m) => { $('exportStatus').textContent = m; });
   });
 }
-function save(bytes, name, type) {
-  const url = URL.createObjectURL(new Blob([bytes], { type }));
-  const a = el('a', { href: url, download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-}
+const save = (bytes, name, type) => shareFile(bytes, name, type);
 
 // ---- boot --------------------------------------------------------------------
 function init() {
@@ -1107,6 +1110,9 @@ function init() {
   for (const b of document.querySelectorAll('#presets button')) b.addEventListener('click', () => applyPreset(b.dataset.preset));
   table = new SketchTable($('table'));
   setRefs(); initArea(); initSize(); initLight(); initExport(); initLang();
+  initVivo({ state, preview: () => preview, exportModel,
+    printerLine: () => { const p = printerNow(); return t(state.params.printer === 'resin' ? 'readyResin' : 'readyFor', { p: p.custom ? t('customPrinter') : `${p.brand} ${p.name}`, n: nozzleNow().replace('.', getLang() === 'it' ? ',' : '.') }); },
+    colourFormat: () => (printerNow().brand === 'Prusa' ? 'standard' : 'bambu') });
   setFormat(); setShape(QUERY.get('shape') || 'rect');
   if (QUERY.get('preset')) applyPreset(QUERY.get('preset'));
   goto(1);

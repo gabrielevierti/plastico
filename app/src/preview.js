@@ -229,6 +229,12 @@ export class Preview {
     this.raf = requestAnimationFrame(tick);
   }
 
+  /** Gives everything back: a page can only hold a few of these. */
+  dispose() {
+    cancelAnimationFrame(this.raf); clearTimeout(this.settling); this.opts.moving = false; this.gone = true;
+    this.clear(); this.controls.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss(); this.renderer.domElement.remove();
+  }
+
   /** Tells the caller what is under the pointer: the layer and the point, in model millimetres. */
   watchPointer(onHover) {
     const ray = new THREE.Raycaster(), v = new THREE.Vector2();
